@@ -19,6 +19,14 @@ NATIVE = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\build\native
 os.environ["PATH"] = NATIVE + ";" + os.environ.get("PATH", "")
 sys.path.insert(0, SDK)
 
+# pythonnet needs an explicit runtime in stripped environments (cron jobs):
+# the default probe fails there. This host's WebView2 SDK assemblies are
+# net462, and they need .NET Framework (netfx), not coreclr.
+_FW = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+if os.path.isdir(_FW) and _FW.lower() not in os.environ.get("PATH", "").lower():
+    os.environ["PATH"] = os.environ.get("PATH", "") + ";" + _FW
+os.environ.setdefault("PYTHONNET_RUNTIME", "netfx")
+
 import clr
 clr.AddReference("System")
 clr.AddReference("System.Windows.Forms")
