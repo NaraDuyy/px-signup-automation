@@ -93,6 +93,14 @@ def main():
                 f.write("probe stderr=" + (probe.stderr or "")[-2000:] + "\n")
         except Exception as e:
             print(f"diag failed: {type(e).__name__}")
+        # fresh mint snapshot at the start of every cycle: a proxy that passed an
+        # hour ago may already be refused, and a stale list wastes account attempts
+        try:
+            mint = run(["mint_health.py", "--workers", "8"])
+            tail = [l for l in (mint or "").splitlines() if "mintable:" in l]
+            print("  " + (tail[-1] if tail else "mint screen: no summary"), flush=True)
+        except Exception as e:
+            print(f"mint screen failed: {type(e).__name__}", flush=True)
         before = count_created()
         new = 0
         batch = 0
