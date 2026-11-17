@@ -46,3 +46,22 @@ webview2_signup.py
 requirements.txt
 CLAUDE.md
 .git_old_checker/
+proxy.active
+
+# live state / cookies never committed
+bridge_state.json
+px_cookies.json
+bypass_result.txt
+
+# one-off probes
+home_probe.py
+netlog_inspect.py
+px_blockscript_probe.py
+px_html_probe.py
+px_netlog_probe.py
+px_urls.txt
+roblox_app_probe.py
+bonevn_bypass_probe.py
+bonevn_chain2.py
+bonevn_chain_probe.py
+Roblox-GetCookie-Self-Hosted-API.md

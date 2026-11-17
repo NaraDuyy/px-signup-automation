@@ -132,15 +132,19 @@ class Host:
 
     def boot(self):
         opts = CoreWebView2EnvironmentOptions()
-        proxy = os.environ.get("WV2_PROXY", "")
-        if proxy:
-            host, rest = proxy.replace("http://", "").split("@", 1)[1].split(":", 1) \
-                if "@" in proxy else (proxy.replace("http://", "").split(":")[0],
-                                      proxy.replace("http://", "").split(":")[1])
+        proxy_config = None
+        pcfg = None
+        try:
+            import proxy_config as _pc
+            proxy_config = _pc
+            pcfg = _pc.load()
+        except Exception as e:
+            hlog(f"proxy_config error: {type(e).__name__}: {str(e)[:120]}")
+        if pcfg:
             opts.AdditionalBrowserArguments = (
                 f"--remote-debugging-port={PORT} "
-                f"--proxy-server={host}:{rest}")
-            hlog(f"proxy set: {host}")
+                f"--proxy-server={pcfg['host']}:{pcfg['port']}")
+            hlog(f"proxy set: {pcfg['host']} (proxy.txt)")
         else:
             opts.AdditionalBrowserArguments = f"--remote-debugging-port={PORT}"
             hlog("DIRECT connection (no proxy)")
@@ -159,13 +163,14 @@ class Host:
 
                 def on_auth(sender, e):
                     try:
-                        p = os.environ.get("WV2_PROXY", "")
-                        cred = p.replace("http://", "").split("@", 1)[0] if "@" in p else ""
-                        if ":" in cred:
-                            e.Response.UserName, e.Response.Password = cred.split(":", 1)
-                            hlog("proxy auth answered")
+                        import proxy_config
+                        user, password = proxy_config.credentials()
+                        if user is not None and password is not None:
+                            e.Response.UserName = user
+                            e.Response.Password = password
+                            hlog("proxy auth answered (proxy.txt)")
                         else:
-                            hlog("proxy auth requested but no creds in WV2_PROXY")
+                            hlog("proxy auth requested but no credentials configured")
                     except Exception as ex:
                         hlog(f"auth handler error: {type(ex).__name__}")
                 wv.BasicAuthenticationRequested += on_auth

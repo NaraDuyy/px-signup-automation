@@ -10,9 +10,12 @@ accepts real Win32 input and refuses synthetic CDP input. From now on:
 
 import json
 import os
+import pathlib
 import random
 import sys
 import time
+
+_r = random
 
 import requests
 import websocket
@@ -24,7 +27,11 @@ load_env()
 
 PORT = 9225
 URL = "https://www.roblox.com/createaccount"
-PROXY = os.environ.get("WV2_PROXY", "")
+try:
+    import proxy_config
+    PROXY = proxy_config.url()
+except Exception:
+    PROXY = os.environ.get("WV2_PROXY", "")
 CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
              "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -54,7 +61,9 @@ def ev(ws, expr):
     r = rpc(ws, "Runtime.evaluate",
             {"expression": expr, "returnByValue": True, "awaitPromise": True})
     if r.get("exceptionDetails"):
-        raise RuntimeError(str(r["exceptionDetails"])[:120])
+        # page navigated mid-evaluate or the JS threw: treat as "no value"
+        # instead of killing the whole run
+        return None
     return r.get("result", {}).get("value")
 
 
@@ -90,12 +99,20 @@ CENTER = r"""
 
 
 def main():
-    DIRECT = not os.environ.get("WV2_PROXY")
+    DIRECT = not PROXY
     if DIRECT:
         print("DIRECT mode (home connection): no proxy, no minted cookies")
 
     out = {}
-    if not DIRECT:
+    pre = os.environ.get("PX_COOKIES_FILE", "")
+    if pre and pathlib.Path(pre).exists():
+        out = {"cookies": json.loads(pathlib.Path(pre).read_text(encoding="utf-8"))}
+        print(f"using pre-minted cookies from {pre}: "
+              f"{sorted(out.get('cookies') or {})}")
+    if os.environ.get("PX_NO_MINT"):
+        print("NO-MINT mode: relying on the exit's reputation (residential IP)")
+        out = {}
+    if not DIRECT and not out and not os.environ.get("PX_NO_MINT"):
         print("minting the _px3 set ...")
         t0 = time.time()
         for _ in range(3):
@@ -156,6 +173,7 @@ def main():
         return ev(ws, CENTER.replace("{EXPR}", expr))
 
     def os_click_expr(expr):
+        w32.focus()                     # OS input goes to the FOREGROUND window
         r = os_rect(expr)
         if not r:
             return False
@@ -183,8 +201,39 @@ def main():
               .find(b => /{regex}/i.test((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||'')))
         """)
 
-    pwd = "Aa12345678!x"
-    user = "SunnyFalcon" + str(int(time.time()) % 10000)
+    # --- randomly unique identity per signup (env can override any field)
+    ADJ = ["Sunny", "Swift", "Brave", "Happy", "Lucky", "Calm", "Bold", "Bright",
+           "Cosmic", "Wild", "Silent", "Rapid", "Frozen", "Golden", "Silver",
+           "Misty", "Neon", "Royal", "Turbo", "Amber", "Crimson", "Shadow",
+           "Stormy", "Velvet", "Zesty", "Nimble", "Jolly", "Fierce", "Gentle",
+           "Clever"]
+    NOUN = ["Falcon", "Tiger", "Comet", "Panda", "Raven", "Wolf", "Otter",
+            "Lynx", "Hawk", "Dragon", "Phoenix", "Fox", "Bear", "Koala",
+            "Orca", "Cobra", "Puma", "Bison", "Gecko", "Heron", "Jaguar",
+            "Lemur", "Moose", "Newt", "Owl", "Puffin", "Quail", "Robin",
+            "Shark", "Viper"]
+
+    def rand_password(min_len=12):
+        import string as _s
+        alpha = _s.ascii_letters
+        digits = _s.digits
+        sym = "!@#$%^&*"
+        core = [_r.choice(alpha), _r.choice(digits), _r.choice(sym)]
+        core += [_r.choice(alpha + digits + sym) for _ in range(min_len - 3)]
+        _r.shuffle(core)
+        return "".join(core)
+
+    user = os.environ.get("SIGNUP_USER") or (
+        _r.choice(ADJ) + _r.choice(NOUN) + str(_r.randint(100, 9999)))
+    pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
+    MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+              "August", "September", "October", "November", "December"]
+    b_month = os.environ.get("SIGNUP_MONTH") or _r.choice(MONTHS)
+    b_day = os.environ.get("SIGNUP_DAY") or f"{_r.randint(1, 28):02d}"
+    b_year = os.environ.get("SIGNUP_YEAR") or str(_r.randint(1990, 2005))
+    b_gender = os.environ.get("SIGNUP_GENDER") or _r.choice(["Male", "Female"])
+    print(f"identity: {user} / pwd {len(pwd)} chars / "
+          f"{b_month} {b_day} {b_year} / {b_gender}")
 
     def cookie_now():
         try:
@@ -230,28 +279,80 @@ def main():
 
     # 1) birthday
     if classic:
-        # NATIVE <select>: OS click opens the Win32 popup (invisible to the
-        # DOM); drive it with keyboard typeahead + Enter, like a human.
-        for sid, want in (("MonthDropdown", "January"), ("DayDropdown", "15"),
-                          ("YearDropdown", "1995")):
-            os_click_expr(f"document.getElementById('{sid}')")
-            w32.pause("short")
-            w32.type_text(want)
-            w32.press_key(w32.VK_RETURN)
-            w32.pause("short")
-            print(f"  {sid} <- {want}: shows {select_shown(sid)!r}")
+        # NATIVE <select>: OS click + typeahead + Enter, then VERIFY; retry with
+        # a single first-letter keypress; final fallback = native setter (the
+        # submit itself stays OS-level, which is what PX scores).
+        def classic_select(sid, want_text, want_value):
+            val = None
+            for mode in ("type", "key", "js"):
+                if mode in ("type", "key"):
+                    try:
+                        if not os_click_expr(f"document.getElementById('{sid}')"):
+                            return "no-trigger"
+                    except Exception as e:
+                        print(f"    {sid}: click error {type(e).__name__}, retrying")
+                        time.sleep(1)
+                        continue
+                    w32.pause("short")
+                    if mode == "type":
+                        w32.type_text(want_text)
+                    else:
+                        w32.type_text(want_text[0])
+                    w32.press_key(w32.VK_RETURN)
+                    w32.pause("short")
+                else:
+                    ev(ws, f"""
+                        (() => {{
+                          const s = document.getElementById('{sid}');
+                          const set = Object.getOwnPropertyDescriptor(
+                              HTMLSelectElement.prototype, 'value').set;
+                          set.call(s, '{want_value}');
+                          s.dispatchEvent(new Event('change', {{bubbles:true}}));
+                          return s.value;
+                        }})()
+                    """)
+                    w32.pause("short")
+                val = str(ev(ws, f"document.getElementById('{sid}').value"))
+                if val == want_value:
+                    return f"{mode} -> {select_shown(sid)!r}"
+                w32.press_key(27)
+                time.sleep(0.3)
+            return f"FAILED (value={val!r}, shows {select_shown(sid)!r})"
+
+        print(f"  MonthDropdown <- {b_month}: "
+              f"{classic_select('MonthDropdown', b_month, b_month[:3])}")
+        print(f"  DayDropdown <- {b_day}: "
+              f"{classic_select('DayDropdown', b_day, b_day)}")
+        print(f"  YearDropdown <- {b_year}: "
+              f"{classic_select('YearDropdown', b_year, b_year)}")
     else:
-        for trig, want in (("MonthDropdown", "January"), ("DayDropdown", "15"),
-                           ("YearDropdown", "1995")):
-            ok = os_click_expr(f"document.getElementById('{trig}')")
-            if not ok:
-                print(f"  {trig}: trigger missing")
-                continue
-            w32.pause("short")
-            hit = os_click_text(want)
-            w32.pause("short")
-            print(f"  {trig} <- {want}: {'picked' if hit else 'option not found'} "
-                  f"(shows {select_shown(trig)!r})")
+        # Radix dropdown: click trigger, then POLL for the option leaf (the
+        # portal can take a beat) and click it; retry the whole pick up to 3x.
+        def pick_wizard(trig, want):
+            for attempt in range(3):
+                if not os_click_expr(f"document.getElementById('{trig}')"):
+                    return "no-trigger"
+                for _ in range(6):
+                    time.sleep(0.5)
+                    r = os_rect(f"""
+                      Array.from(document.querySelectorAll('*'))
+                        .filter(e => e.offsetParent !== null && e.children.length === 0
+                                  && (e.textContent || '').trim() === '{want}')
+                        .pop()
+                    """)
+                    if r:
+                        w32.click_at(r["x"], r["y"])
+                        break
+                time.sleep(0.4)
+                if want.lower() in str(select_shown(trig)).lower():
+                    return f"picked (shows {select_shown(trig)!r})"
+                w32.press_key(27)  # Esc closes a stray popup before retrying
+                time.sleep(0.3)
+            return f"FAILED (shows {select_shown(trig)!r})"
+
+        for trig, want in (("MonthDropdown", b_month), ("DayDropdown", b_day),
+                           ("YearDropdown", b_year)):
+            print(f"  {trig} <- {want}: {pick_wizard(trig, want)}")
     w32.pause("medium")
 
     # 2) username -- OS click, select-all, OS type
@@ -264,12 +365,12 @@ def main():
     uval = ev(ws, "document.getElementById('signup-username').value")
     print(f"username typed: {uval}")
 
-    # 3) gender -- OS click on the Female control (button, radio or label)
-    g = os_click_btn("^female$") or os_click_expr("""
+    # 3) gender -- OS click on the random gender's control
+    g = os_click_btn(f"^{b_gender.lower()}$") or os_click_expr(f"""
         Array.from(document.querySelectorAll('input[type=radio],label'))
-          .find(e => e.offsetParent !== null && /female/i.test((e.innerText||'') + (e.value||'')))
+          .find(e => e.offsetParent !== null && /{b_gender}/i.test((e.innerText||'') + (e.value||'')))
     """)
-    print(f"gender: {'clicked' if g else 'not found'}")
+    print(f"gender {b_gender}: {'clicked' if g else 'not found'}")
     w32.pause("medium")
 
     if classic:
@@ -335,7 +436,11 @@ def main():
                 print(f"catch-up[{attempt}]: passkey DIALOG -> Back: {ok}")
                 w32.pause("short")
                 continue
-            pw = ev(ws, "(document.getElementById('signup-v2-password')||{}).value ? document.getElementById('signup-v2-password').value.length : 0")
+            pw = ev(ws, "(document.getElementById('signup-v2-password')||{}).value ? document.getElementById('signup-v2-password').value.length : 0") or 0
+            body_l = str(ev(ws, "document.body.innerText.toLowerCase()"))
+            # the password screen is identified by its heading, not by the
+            # collapsed placeholder input that exists on step 1 too
+            pw_screen = "choose how you sign in" in body_l
             cont = ev(ws, """
                 (() => {
                   const bs = Array.from(document.querySelectorAll('button,[role=button]'))
@@ -345,13 +450,9 @@ def main():
                   return c ? !(c.disabled || c.getAttribute('aria-disabled') === 'true') : null;
                 })()
             """)
-            if pw == 0 and cont:
-                ok = os_click_btn("\\bcontinue\\b")
-                print(f"catch-up[{attempt}]: Continue -> OS click: {ok}")
-                w32.pause("medium")
-                continue
-            if pw == 0 and cont is not True:
-                # password step: OS click into the input, OS type
+            if pw == 0 and pw_screen:
+                # password screen FIRST: an enabled Continue also exists here
+                # (collapsed), so checking cont before this burned 14 clicks
                 r = ev(ws, """
                     (() => {
                       const p = document.getElementById('signup-v2-password');
@@ -372,6 +473,11 @@ def main():
                 if rob:
                     save_account(rob)
                     return 0
+                continue
+            if pw == 0 and cont:
+                ok = os_click_btn("\\bcontinue\\b")
+                print(f"catch-up[{attempt}]: Continue -> OS click: {ok}")
+                w32.pause("medium")
                 continue
             if pw > 0 and not final_fired:
                 # password filled: OS click Add password, flip UA, final Continue
