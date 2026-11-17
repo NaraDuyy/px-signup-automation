@@ -621,10 +621,19 @@ def main():
                     save_account(rob)
                     return 0
                 w32.pause("medium")
+                # capture the final Continue BEFORE the UA flip: the app-UA page is
+                # a stub, so the element is gone the moment we switch identity
+                cont_rect = os_rect(
+                    "Array.from(document.querySelectorAll('button'))"
+                    ".find(b => /\\bcontinue\\b/i.test((b.innerText||'').trim()))")
                 rpc(ws, "Network.setUserAgentOverride", {"userAgent": APP_UA})
                 print("UA flipped to the Roblox app identity")
                 w32.pause("short")
-                ok2 = os_click_btn("\\bcontinue\\b")
+                if cont_rect:
+                    w32.click_at(cont_rect["x"], cont_rect["y"])
+                    ok2 = True
+                else:
+                    ok2 = os_click_btn("\\bcontinue\\b")
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
                 rob = wait_cookie(30, quiet=False)
                 if rob:
