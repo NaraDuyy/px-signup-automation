@@ -179,18 +179,22 @@ def main():
     NORMALISE = """
 (() => {
   const pick = (sels) => sels.map(s => document.querySelector(s)).find(Boolean) || null;
+  const wasClassic = !!document.querySelector('#signup-password');
+  const v2 = !!document.querySelector('#signup-v2-password');
   const u = pick(["#signup-username", "input[name='username']", "input[id*='username']",
                   "input[autocomplete='username']"]);
   if (u && u.id !== 'signup-username') u.id = 'signup-username';
   const p = pick(["#signup-password", "#signup-v2-password", "input[type='password']",
                   "input[id*='password']"]);
-  if (p && p.id !== 'signup-password' && p.id !== 'signup-v2-password') p.id = 'signup-password';
+  if (p && !v2 && p.id !== 'signup-password') p.id = 'signup-password';
   return JSON.stringify({u: !!u, p: !!p, uid: u ? u.id : null, pid: p ? p.id : null,
+                         classic: wasClassic, v2: v2,
                          rs: document.readyState, inputs: document.querySelectorAll('input').length});
 })()
 """
     rendered = False
     last = ""
+    classic_hint = None
     for _ in range(60):
         time.sleep(1)
         try:
@@ -203,6 +207,11 @@ def main():
     if not rendered:
         print(f"form did not render | probe={last[:120]}")
         return 1
+    import json as _json
+    try:
+        classic_hint = bool(_json.loads(last).get("classic"))
+    except Exception:
+        classic_hint = None
     print(f"signup form rendered under Chrome UA | {last[:100]}")
 
     if not DIRECT:
@@ -316,7 +325,8 @@ def main():
             f.write(f"{user}:{pwd}:{rob}\n")   # raw cookie, no prefix
         print(f"saved {user} to created.txt")
 
-    classic = ev(ws, "!!document.getElementById('signup-password')")
+    classic = classic_hint if classic_hint is not None else ev(
+        ws, "!!document.getElementById('signup-password')")
     print(f"build: {'classic' if classic else 'wizard'}")
 
     def select_shown(sid):
