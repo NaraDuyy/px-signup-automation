@@ -56,7 +56,8 @@ def created_count():
     f = HERE / "created.txt"
     if not f.exists():
         return 0
-    return len([l for l in f.read_text(encoding="utf-8").splitlines() if ".ROBLOSECURITY=" in l])
+    return len([l for l in f.read_text(encoding="utf-8").splitlines()
+                if "_|WARNING:" in l])
 
 
 def signup_on(proxy_cfg, tag):
@@ -96,10 +97,10 @@ def signup_on(proxy_cfg, tag):
 
 
 def parse_account(line):
-    head, _, cookie = line.partition(".ROBLOSECURITY=")
-    head = head.rstrip(":")
-    user, pwd = head.split(":", 1)
-    return user, pwd, cookie
+    parsed = bridge.parse_account_line(line)
+    if not parsed:
+        raise ValueError(f"unparseable account line: {line[:40]}")
+    return parsed
 
 
 def main():

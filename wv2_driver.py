@@ -40,21 +40,52 @@ APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           "(GlobalDist; RobloxDirectDownload) GAMEPADNAVIGATION")
 
 _msg_id = 0
+_WS = None
+
+
+def _reconnect():
+    """Re-attach to the page target after a websocket failure."""
+    global _WS
+    try:
+        targets = requests.get(f"http://127.0.0.1:{PORT}/json/list",
+                               timeout=5).json()
+        page = next(t for t in targets if t.get("type") == "page")
+        _WS = websocket.create_connection(page["webSocketDebuggerUrl"],
+                                          timeout=10)
+        return True
+    except Exception:
+        return False
 
 
 def rpc(ws, method, params=None, timeout=60):
-    global _msg_id
-    _msg_id += 1
-    ws.send(json.dumps({"id": _msg_id, "method": method, "params": params or {}}))
-    ws.settimeout(timeout)
-    while True:
-        msg = json.loads(ws.recv())
-        if msg.get("id") == _msg_id:
-            if "error" in msg:
-                raise RuntimeError(msg["error"].get("message", str(msg["error"])))
-            return msg.get("result", {})
-        if msg.get("id") is None and msg.get("method"):
-            continue
+    global _msg_id, _WS
+    if _WS is None:
+        _WS = ws
+    for attempt in range(3):
+        try:
+            _WS.settimeout(timeout)
+            _msg_id += 1
+            _WS.send(json.dumps({"id": _msg_id, "method": method,
+                                 "params": params or {}}))
+            while True:
+                msg = json.loads(_WS.recv())
+                if msg.get("id") == _msg_id:
+                    if "error" in msg:
+                        raise RuntimeError(msg["error"].get("message",
+                                                            str(msg["error"])))
+                    return msg.get("result", {})
+                if msg.get("id") is None and msg.get("method"):
+                    continue
+        except RuntimeError:
+            raise
+        except Exception:
+            # websocket died or timed out: re-attach and retry the call
+            if attempt >= 2:
+                raise SystemExit("CDP DEAD: engine gone, aborting run")
+            time.sleep(1)
+            if not _reconnect():
+                raise SystemExit("CDP DEAD: engine gone, aborting run")
+    return {}
 
 
 def ev(ws, expr):
@@ -173,7 +204,9 @@ def main():
         return ev(ws, CENTER.replace("{EXPR}", expr))
 
     def os_click_expr(expr):
-        w32.focus()                     # OS input goes to the FOREGROUND window
+        if not w32.focus():             # verify we really own the foreground
+            time.sleep(0.5)
+            w32.focus()
         r = os_rect(expr)
         if not r:
             return False
@@ -259,7 +292,7 @@ def main():
         print("\n.ROBLOSECURITY PRESENT -- ACCOUNT CREATED")
         open("rob_cookie.txt", "w").write(rob)
         with open("created.txt", "a", encoding="utf-8") as f:
-            f.write(f"{user}:{pwd}:.ROBLOSECURITY={rob}\n")
+            f.write(f"{user}:{pwd}:{rob}\n")   # raw cookie, no prefix
         print(f"saved {user} to created.txt")
 
     classic = ev(ws, "!!document.getElementById('signup-password')")
@@ -278,6 +311,14 @@ def main():
             return '?'
 
     # 1) birthday
+    # the wizard renders the form progressively: wait for the birthday widget
+    for _w in range(25):
+        if ev(ws, "!!document.getElementById('MonthDropdown')"):
+            break
+        time.sleep(1)
+    else:
+        print("  birthday widget never appeared")
+
     if classic:
         # NATIVE <select>: OS click + typeahead + Enter, then VERIFY; retry with
         # a single first-letter keypress; final fallback = native setter (the
@@ -329,9 +370,15 @@ def main():
         # Radix dropdown: click trigger, then POLL for the option leaf (the
         # portal can take a beat) and click it; retry the whole pick up to 3x.
         def pick_wizard(trig, want):
-            for attempt in range(3):
-                if not os_click_expr(f"document.getElementById('{trig}')"):
-                    return "no-trigger"
+            for attempt in range(4):
+                ok_click = False
+                for _w in range(10):                 # trigger may still render
+                    ok_click = os_click_expr(f"document.getElementById('{trig}')")
+                    if ok_click:
+                        break
+                    time.sleep(1)
+                if not ok_click:
+                    continue
                 for _ in range(6):
                     time.sleep(0.5)
                     r = os_rect(f"""

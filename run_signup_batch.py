@@ -53,7 +53,7 @@ def created_lines():
     if not f.exists():
         return []
     return [l for l in f.read_text(encoding="utf-8").splitlines()
-            if ".ROBLOSECURITY=" in l]
+            if "_|WARNING:" in l]
 
 
 def one_account(proxy_cfg, tag):

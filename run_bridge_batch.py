@@ -37,14 +37,10 @@ def save_state(st):
 def accounts_with_cookies():
     out = {}
     for line in (HERE / "created.txt").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if ".ROBLOSECURITY=" not in line:
+        parsed = bridge.parse_account_line(line)
+        if not parsed:
             continue
-        head, _, cookie = line.partition(".ROBLOSECURITY=")
-        head = head.rstrip(":")
-        if ":" not in head or not cookie.startswith("_|WARNING:"):
-            continue
-        user, pwd = head.split(":", 1)
+        user, pwd, cookie = parsed
         out[user] = {"password": pwd, "cookie": cookie}
     return out
 
@@ -87,7 +83,7 @@ def import_success(st, user, cookie):
     st["accounts"][user].update({"status": "done", "farmsync": status,
                                  "cookie_saved": True})
     with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
-        f.write(f"{user}:{pwd}:.ROBLOSECURITY={cookie}\n")
+        f.write(f"{user}:{pwd}:{cookie}\n")   # raw cookie, no prefix
     print(f"  farmsync {status}: {user} {str(info)[:70]}")
 
 

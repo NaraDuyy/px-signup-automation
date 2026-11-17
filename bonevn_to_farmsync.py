@@ -57,24 +57,36 @@ def extract_cookie(s):
     return str(s)[i:] if i >= 0 else None
 
 
+def parse_account_line(line):
+    """user:pass:<raw cookie>  (also accepts legacy .ROBLOSECURITY= form)."""
+    line = line.strip()
+    if ".ROBLOSECURITY=" in line:
+        head, _, cookie = line.partition(".ROBLOSECURITY=")
+        head = head.rstrip(":")
+        if ":" in head:
+            user, pwd = head.split(":", 1)
+            return user, pwd, cookie
+        return None
+    parts = line.split(":", 2)
+    if len(parts) == 3 and parts[2].startswith("_|WARNING:"):
+        return parts[0], parts[1], parts[2]
+    return None
+
+
 def load_accounts():
     out = []
     for line in (HERE / "created.txt").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if ".ROBLOSECURITY=" not in line:
+        parsed = parse_account_line(line)
+        if not parsed:
             continue
-        head, _, cookie = line.partition(".ROBLOSECURITY=")
-        head = head.rstrip(":")
-        if ":" not in head:
-            continue
-        user, pwd = head.split(":", 1)
+        user, pwd, cookie = parsed
         out.append({"username": user, "password": pwd, "cookie": cookie})
     br = HERE / "bypass_result.txt"
     if br.exists():
         for line in br.read_text(encoding="utf-8").splitlines():
-            if ".ROBLOSECURITY=" in line:
-                head, _, cookie = line.partition(".ROBLOSECURITY=")
-                u = head.rstrip(":").split(":", 1)[0]
+            parsed = parse_account_line(line)
+            if parsed:
+                u, _, cookie = parsed
                 for a in out:
                     if a["username"] == u:
                         a["cookie"] = cookie
@@ -200,7 +212,7 @@ def main():
     with open(HERE / "bypass_result.txt", "w", encoding="utf-8") as f:
         for u, ck in fresh.items():
             pwd = next(a["password"] for a in accounts if a["username"] == u)
-            f.write(f"{u}:{pwd}:.ROBLOSECURITY={ck}\n")
+            f.write(f"{u}:{pwd}:{ck}\n")   # raw cookie, no prefix
     print(f"saved {len(fresh)} cookie(s) to bypass_result.txt")
 
     folder_id = resolve_folder(args.folder_target)
