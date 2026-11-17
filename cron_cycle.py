@@ -127,7 +127,8 @@ def main():
         # continuous: batches back-to-back until the time budget runs out
         while (time.time() - started) < BUDGET_MIN * 60 and not (HERE / "STOP").exists():
             batch += 1
-            out1 = run(["run_signup_batch.py", "--count", str(BATCH)])
+            pool_topup()          # fresh sessions: minted IPs die within minutes
+            out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "4"])
             mid = count_created()
             got = max(0, mid - before - new)
             new += got
