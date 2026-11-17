@@ -15,6 +15,12 @@ import random
 import sys
 import time
 
+try:                              # page text can contain glyphs cp1252 lacks (▼ …)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 _r = random
 
 import requests
@@ -26,7 +32,7 @@ from px_solver import load_env, solve_px
 load_env()
 
 PORT = 9225
-DRIVER_VERSION = "2026-11-18 b"   # printed on start so a log proves which code ran
+DRIVER_VERSION = "2026-11-18 c"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
 try:
     import proxy_config
