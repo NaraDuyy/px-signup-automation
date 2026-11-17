@@ -54,6 +54,18 @@ def run(args, timeout=3600):
         return f"ERROR {type(e).__name__}: {e}"
 
 
+def pool_topup():
+    """Fresh residential sessions: a new `-session-` is a new exit IP, so the pool
+    is regenerated instead of decaying like the DC list."""
+    try:
+        out = run(["nettify_px_pool.py", "--want", "8", "--max-lines", "40",
+                   "--out", "proxy.txt"])
+        tail = [l for l in (out or "").splitlines() if "wrote" in l or "no mintable" in l]
+        print("  pool: " + (tail[-1] if tail else "topup: no summary"), flush=True)
+    except Exception as e:
+        print(f"  pool topup failed: {type(e).__name__}", flush=True)
+
+
 def mint_screen():
     """Re-snapshot PX mintability: good IPs decay within the hour."""
     try:
@@ -105,6 +117,7 @@ def main():
             print(f"diag failed: {type(e).__name__}")
         # fresh mint snapshot at the start of every cycle: a proxy that passed an
         # hour ago may already be refused, and a stale list wastes account attempts
+        pool_topup()
         mint_screen()
         before = count_created()
         new = 0

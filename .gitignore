@@ -69,3 +69,8 @@ signup_challenge_state.json
 cycle.lock
 cron_diag.txt
 netify_probe.py
+nettify_creds.txt
+proxy_nettify.txt
+proxy_dc_burned.txt
+mint_probe*.py
+netify_probe.py
