@@ -92,7 +92,6 @@ def cmd_poll(args):
     active = [o for o in st["orders"] if o.get("status") not in ("completed", "failed")]
     if not active:
         print("no active orders")
-        return 0
     for o in active:
         oid = o["order_id"]
         j = bridge.requests.get(f"{bridge.BONE}/v1/orders/{oid}",
@@ -121,10 +120,49 @@ def cmd_poll(args):
                                                      "cookie": ck})
                         import_success(st, user, ck)
             else:
-                st["accounts"][user].update({"status": "dead",
-                                             "result": it.get("result_type")})
-                print(f"  dead: {user} ({it.get('result_type')})")
+                if o.get("service") == "getcookie":
+                    st["accounts"][user].update({"status": "dead_final",
+                                                 "result": it.get("result_type")})
+                    print(f"  dead (getcookie): {user}")
+                else:
+                    st["accounts"][user].update({"status": "dead",
+                                                 "result": it.get("result_type")})
+                    print(f"  dead (bypass): {user} ({it.get('result_type')})")
         save_state(st)
+
+    # fallback: mint fresh cookies for bypass-dead accounts via getcookie
+    if args.fallback_getcookie:
+        dead = [u for u, a in st["accounts"].items()
+                if a.get("status") == "dead" and not a.get("getcookie_tried")]
+        if dead:
+            have = accounts_with_cookies()
+            pairs = [f"{u}:{have[u]['password']}" for u in dead if u in have]
+            if pairs:
+                print(f"\nfallback getcookie for {len(pairs)} dead account(s)")
+                ik = str(uuid.uuid4())
+                r = bridge.requests.post(
+                    f"{bridge.BONE}/v1/orders",
+                    headers={**bridge.BONE_HDR, "Idempotency-Key": ik},
+                    json={"service": "getcookie", "accounts": pairs}, timeout=60)
+                print(r.status_code, r.text[:180])
+                oid = None
+                try:
+                    oid = r.json().get("order_id")
+                except Exception:
+                    pass
+                if oid:
+                    st["orders"].append({"order_id": oid, "service": "getcookie",
+                                         "users": [p.split(":")[0] for p in pairs],
+                                         "region": "-",
+                                         "submitted": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                         "status": "pending"})
+                    for p in pairs:
+                        u = p.split(":")[0]
+                        st["accounts"][u].update({"status": "queued_getcookie",
+                                                  "getcookie_tried": True,
+                                                  "order_id": oid})
+                    save_state(st)
+                    print(f"queued getcookie order {oid} for {len(pairs)}")
     return 0
 
 
@@ -147,6 +185,8 @@ def main():
     ap.add_argument("--poll", action="store_true")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--region", default="US")
+    ap.add_argument("--fallback-getcookie", action="store_true",
+                    help="for bypass rows that came back dead, mint via getcookie")
     args = ap.parse_args()
     if args.submit:
         return cmd_submit(args)

@@ -34,10 +34,10 @@ tmp_setup/
 downloaded_files/
 
 # legacy checker (kept on disk; lives in its own repo)
+archive/
 undetected_chrome.py
 validate_accounts.py
 setup.py
-run.bat
 px_hold_test.py
 px_local_test.py
 signup_stop_at_challenge.py
