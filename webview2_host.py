@@ -1,0 +1,271 @@
+"""A real WebView2 host (the engine behind WinInetRobloxApp), driven in-process.
+
+Uses the official WebView2 SDK assemblies (net462) + native WebView2Loader.dll to
+host an Edge Chromium view like the Roblox app does. This gives:
+  - CoreWebView2Settings.UserAgent  -> the full Roblox app identity
+  - CookieManager.AddOrUpdateCookie -> plants Halva's _px3 set INCLUDING httpOnly
+  - ExecuteScriptAsync              -> JS automation of the signup form
+  - a CDP debug port for external inspection
+
+The window stays open; automation runs on the UI thread via a timer.
+"""
+
+import os
+import sys
+import time
+
+SDK = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\lib\net462"
+NATIVE = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\build\native\x64"
+os.environ["PATH"] = NATIVE + ";" + os.environ.get("PATH", "")
+sys.path.insert(0, SDK)
+
+import clr
+clr.AddReference("System")
+clr.AddReference("System.Windows.Forms")
+clr.AddReference("System.Drawing")
+clr.AddReference("Microsoft.Web.WebView2.Core")
+clr.AddReference("Microsoft.Web.WebView2.WinForms")
+
+import System
+import System.Windows.Forms as WinForms
+import System.Drawing as Drawing
+from System import EventArgs
+from Microsoft.Web.WebView2.WinForms import WebView2
+from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
+                                         CoreWebView2EnvironmentOptions,
+                                         CoreWebView2Cookie)
+
+PORT = 9225
+USER_DATA = os.environ.get("WV2_PROFILE",
+                            r"C:\Users\ADMIN\AppData\Local\Temp\wv2_profile")
+URL = "https://www.roblox.com/createaccount"
+APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 "
+          "RobloxNewBrowser Roblox/WinInetRobloxApp/0.747.0.7471481 "
+          "(GlobalDist; RobloxDirectDownload) GAMEPADNAVIGATION")
+
+INSTRUMENT = r"""
+window.__net = [];
+if (!window.__w) {
+  window.__w = true;
+  const of = fetch;
+  window.fetch = async (...a) => {
+    const r = await of.apply(this, a);
+    try { r.clone().text().then(t => window.__net.push({u: String(a[0]&&a[0].url||a[0]), s: r.status, b: t.slice(0,300)})); } catch (e) {}
+    return r;
+  };
+  const ox = XMLHttpRequest.prototype.open, os = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(m,u){ this.__u=u; return ox.apply(this,arguments); };
+  XMLHttpRequest.prototype.send = function(){
+    this.addEventListener('loadend', () => { try { window.__net.push({u:String(this.__u), s:this.status, b:String(this.responseText).slice(0,300)}); } catch(e){} });
+    return os.apply(this, arguments);
+  };
+  try {
+    if (window.PublicKeyCredential) {
+      window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
+    }
+    if (navigator.credentials) {
+      const deny = () => Promise.reject(new DOMException('not allowed','NotAllowedError'));
+      navigator.credentials.create = deny;
+      navigator.credentials.get = deny;
+    }
+  } catch (e) {}
+}
+'instrumented'
+"""
+
+CATCHUP = r"""
+(() => {
+  const p = document.getElementById('signup-v2-password');
+  const pwVisible = !!(p && p.offsetParent !== null);
+  const pwLen = (p && p.value ? p.value.length : 0) || 0;
+  const lab = b => ((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||''));
+  const btns = Array.from(document.querySelectorAll('button,[role=button]'))
+    .filter(b => b.offsetParent !== null);
+  const en = text => btns.filter(b => lab(b).toLowerCase().includes(text)
+    && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+  const cont = en('continue')[0];
+  const addpw = en('add password').filter(b => !/show\s*password/i.test(lab(b)))[0];
+  if (!pwVisible && cont) { cont.click(); return 'clicked Continue (step 1)'; }
+  if (pwVisible && !pwLen) {
+    p.scrollIntoView({block:'center'});
+    p.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+    p.dispatchEvent(new PointerEvent('pointerup', {bubbles:true}));
+    p.dispatchEvent(new MouseEvent('mousedown', {bubbles:true}));
+    p.dispatchEvent(new MouseEvent('mouseup', {bubbles:true}));
+    p.focus();
+    return 'password-visible';
+  }
+  if (pwLen && addpw) { addpw.click(); return 'clicked Add password'; }
+  if (pwLen && cont) { cont.click(); return 'clicked Continue (submit)'; }
+  return 'idle';
+})()
+"""
+
+
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "webview2_host.log")
+
+
+def hlog(msg):
+    with open(LOG_FILE, "a", encoding="utf-8") as f:
+        f.write(msg + "\n")
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass
+
+
+class Host:
+    def __init__(self):
+        self.form = WinForms.Form()
+        self.form.Text = "Roblox Signup (WebView2 host)"
+        self.form.Size = Drawing.Size(1200, 900)
+        self.wv = WebView2()
+        self.wv.Dock = WinForms.DockStyle.Fill
+        self.form.Controls.Add(self.wv)
+        self.form.Show()
+        self.env = None
+        self.step = 0
+        self.cookies_planted = False
+        self.solve = {}
+
+    def boot(self):
+        opts = CoreWebView2EnvironmentOptions()
+        proxy = os.environ.get("WV2_PROXY", "")
+        if proxy:
+            host, rest = proxy.replace("http://", "").split("@", 1)[1].split(":", 1) \
+                if "@" in proxy else (proxy.replace("http://", "").split(":")[0],
+                                      proxy.replace("http://", "").split(":")[1])
+            opts.AdditionalBrowserArguments = (
+                f"--remote-debugging-port={PORT} "
+                f"--proxy-server={host}:{rest}")
+            hlog(f"proxy set: {host}")
+        else:
+            opts.AdditionalBrowserArguments = f"--remote-debugging-port={PORT}"
+            hlog("DIRECT connection (no proxy)")
+        self.env = CoreWebView2Environment.CreateAsync(
+            None, USER_DATA, opts).GetAwaiter().GetResult()
+        hlog("environment created")
+
+        from System import Action
+        from System.Threading.Tasks import Task as NetTask
+
+        def do_ready():
+            try:
+                wv = self.wv.CoreWebView2
+                wv.Settings.UserAgent = APP_UA
+                wv.Settings.Language = "en-US"
+
+                def on_auth(sender, e):
+                    try:
+                        p = os.environ.get("WV2_PROXY", "")
+                        cred = p.replace("http://", "").split("@", 1)[0] if "@" in p else ""
+                        if ":" in cred:
+                            e.Response.UserName, e.Response.Password = cred.split(":", 1)
+                            hlog("proxy auth answered")
+                        else:
+                            hlog("proxy auth requested but no creds in WV2_PROXY")
+                    except Exception as ex:
+                        hlog(f"auth handler error: {type(ex).__name__}")
+                wv.BasicAuthenticationRequested += on_auth
+
+                def on_nav(sender, e):
+                    hlog(f"nav event -> {e.Uri[:110]}")
+                wv.NavigationStarting += on_nav
+                wv.NavigationCompleted += on_nav
+                wv.Navigate(URL)
+                hlog(f"boot done; Navigate({URL[:60]}) called")
+            except Exception as e:
+                hlog(f"on_ready failed: {type(e).__name__}: {str(e)[:200]}")
+
+        def on_ready(t):
+            # CoreWebView2 is UI-thread bound: marshal back via BeginInvoke.
+            if t.IsFaulted:
+                hlog(f"webview task FAULTED: {t.Exception}")
+                return
+            self.form.BeginInvoke(Action(do_ready))
+
+        task = self.wv.EnsureCoreWebView2Async(self.env)
+        task.ContinueWith(Action[NetTask](on_ready))
+        hlog("EnsureCoreWebView2Async started (non-blocking)")
+
+    def plant_cookies(self):
+        wv = self.wv.CoreWebView2
+        cm = wv.CookieManager
+        for name, value in self.solve.get("cookies", {}).items():
+            c = cm.CreateCookie(name, value, ".roblox.com", "/")
+            cm.AddOrUpdateCookie(c)
+            print(f"  cookie {name} planted (httpOnly allowed)", flush=True)
+
+    def tick(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        cmd_path = os.path.join(here, "host_cmd.txt")
+        if os.path.exists(cmd_path):
+            try:
+                cmd = open(cmd_path, encoding="utf-8").read().strip()
+                os.remove(cmd_path)
+                wv = self.wv.CoreWebView2
+                if cmd.startswith("nav "):
+                    wv.Navigate(cmd[4:])
+                    hlog(f"host nav: {cmd[4:90]}")
+            except Exception as e:
+                hlog(f"host cmd failed: {type(e).__name__}: {str(e)[:120]}")
+
+        # Fire-and-forget page state probe (blocking here would deadlock the UI thread).
+        from System import Action
+        from System.Threading.Tasks import Task as NetTask
+        try:
+            wv = self.wv.CoreWebView2
+            if wv is not None:
+                def on_state(t):
+                    try:
+                        with open(os.path.join(here, "host_state.txt"), "w",
+                                  encoding="utf-8") as f:
+                            f.write(str(t.Result))
+                    except Exception:
+                        pass
+                wv.ExecuteScriptAsync(
+                    "JSON.stringify({u: location.href, "
+                    "b: (document.body ? document.body.innerText.slice(0,200) : '')})"
+                ).ContinueWith(Action[NetTask](on_state))
+        except Exception:
+            pass
+
+
+def main():
+    # pythonnet threads start MTA; WinForms/WebView2 need STA.
+    import System.Threading as _st
+    _st.Thread.CurrentThread.SetApartmentState(_st.ApartmentState.STA)
+
+    host = Host()
+
+    def on_tick(sender, args):
+        try:
+            host.tick()
+        except Exception as e:
+            print(f"  tick error: {type(e).__name__}: {str(e)[:120]}", flush=True)
+
+    timer = WinForms.Timer()
+    timer.Interval = 4000
+    timer.Tick += on_tick
+    timer.Start()
+
+    # boot after the form loop starts
+    boot_timer = WinForms.Timer()
+    boot_timer.Interval = 800
+    def on_boot(sender, args):
+        boot_timer.Stop()
+        try:
+            host.boot()
+        except Exception as e:
+            print(f"boot failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    boot_timer.Tick += on_boot
+    boot_timer.Start()
+
+    WinForms.Application.Run(host.form)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

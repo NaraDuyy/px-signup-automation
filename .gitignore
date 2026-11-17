@@ -1,0 +1,48 @@
+# secrets — never commit
+key.txt
+proxy.txt
+px.env
+*.env
+rob_cookie.txt
+created.txt
+wv2_created.txt
+account.txt
+account.txt.bak
+accounts.txt
+valid.txt
+
+# runtime state
+*.log
+net_dump.json
+host_state.txt
+host_cmd.txt
+host_cmd_out.txt
+__pycache__/
+*.pyc
+
+# artifacts / dumps
+*.png
+*.html
+results/
+shots/
+
+# large binaries / vendor dirs
+chrome141/
+chromedriver-win64/
+extension/
+tmp_setup/
+downloaded_files/
+
+# legacy checker (kept on disk; lives in its own repo)
+undetected_chrome.py
+validate_accounts.py
+setup.py
+run.bat
+px_hold_test.py
+px_local_test.py
+signup_stop_at_challenge.py
+stop_at_challenge.py
+webview2_signup.py
+requirements.txt
+CLAUDE.md
+.git_old_checker/
