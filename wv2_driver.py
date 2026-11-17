@@ -197,7 +197,7 @@ def main():
     rendered = False
     last = ""
     classic_hint = None
-    for _ in range(60):
+    for i in range(120):
         time.sleep(1)
         try:
             last = ev(ws, NORMALISE) or ""
@@ -206,6 +206,14 @@ def main():
         if last.startswith("{") and '"u":true' in last.replace(" ", ""):
             rendered = True
             break
+        # a heavy page behind a residential exit can sit in 'loading' for a long
+        # time; nudge it rather than waiting out the whole window
+        if i in (35, 70, 95) and 'inputs":0' in last.replace(" ", ""):
+            print(f"  page still loading at t+{i}s -> reload", flush=True)
+            try:
+                ev(ws, "location.reload(); 'reload'")
+            except Exception:
+                pass
     if not rendered:
         print(f"form did not render | probe={last[:120]}")
         return 1
