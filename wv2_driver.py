@@ -452,14 +452,20 @@ def main():
         w32.pause("short")
     w32.pause("medium")
 
-    # 2) username -- OS click, select-all, OS type
-    os_click_expr("document.getElementById('signup-username')")
-    w32.pause("short")
-    w32.ctrl_a()
-    w32.press_key(w32.VK_BACK)
-    w32.type_text(user)
-    w32.pause("short")
-    uval = ev(ws, "document.getElementById('signup-username').value")
+    # 2) username -- OS click, select-all, OS type (retry: the first click can
+    # land while the page is still laying out, leaving the field unfocused)
+    uval = ""
+    for attempt in range(3):
+        os_click_expr("document.getElementById('signup-username')")
+        w32.pause("short")
+        w32.ctrl_a()
+        w32.press_key(w32.VK_BACK)
+        w32.type_text(user)
+        w32.pause("short")
+        uval = ev(ws, "document.getElementById('signup-username').value") or ""
+        if uval:
+            break
+        print(f"  username attempt {attempt+1}: empty, retrying")
     print(f"username typed: {uval}")
 
     # 3) gender -- OS click on the random gender's control
@@ -473,20 +479,39 @@ def main():
     if classic:
         # 4-classic) password (OS), flip UA, Sign Up (OS) -- cookie checked
         # after EVERY final-step action (creation can land mid-pipeline)
-        os_click_expr("document.getElementById('signup-password')")
-        w32.pause("short")
-        w32.type_text(pwd)
-        w32.pause("short")
-        plen = ev(ws, "document.getElementById('signup-password').value.length")
+        plen = 0
+        for attempt in range(2):
+            os_click_expr("document.getElementById('signup-password')")
+            w32.pause("short")
+            w32.ctrl_a()
+            w32.press_key(w32.VK_BACK)
+            w32.type_text(pwd)
+            w32.pause("short")
+            plen = ev(ws, "document.getElementById('signup-password').value.length") or 0
+            if plen:
+                break
+            print(f"  password attempt {attempt+1}: still {plen} chars, retrying")
         print(f"password typed: {plen} chars")
+        if not plen:
+            print("  password field stayed empty; abandoning this window")
+            return 3
         rob = wait_cookie(6)
         if rob:
             save_account(rob)
             return 0
+        # capture the submit button BEFORE the UA flip: the app-UA page is a stub,
+        # so the element (and its rect) is gone the moment we switch identity
+        submit_expr = ("Array.from(document.querySelectorAll('button'))"
+                       ".find(b => /^sign\\s*up$/i.test((b.innerText||'').trim()))")
+        submit_rect = os_rect(submit_expr)
         rpc(ws, "Network.setUserAgentOverride", {"userAgent": APP_UA})
         print("UA flipped to the Roblox app identity")
         w32.pause("short")
-        ok = os_click_btn("sign\\s*up")
+        if submit_rect:
+            w32.click_at(submit_rect["x"], submit_rect["y"])
+            ok = True
+        else:
+            ok = os_click_btn("sign\\s*up")
         print(f"Sign Up -> OS click: {ok}")
         rob = wait_cookie(30, quiet=False)
         if rob:
