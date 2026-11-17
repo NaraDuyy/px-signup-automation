@@ -18,7 +18,9 @@ import psutil
 HERE = pathlib.Path(r"C:\Users\ADMIN\Desktop\roblox-account-checker")
 PY = r"C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\python.exe"
 LOCK = HERE / "cycle.lock"
-SIGNUPS_PER_CYCLE = 6      # 6/30min ≈ 1 account every 5 min
+SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
+BATCH = 2                  # accounts per inner batch (submit after each)
+BUDGET_MIN = 25            # keep under the 30m tick so the lock never skips
 
 
 def pid_alive(pid):
@@ -92,11 +94,25 @@ def main():
         except Exception as e:
             print(f"diag failed: {type(e).__name__}")
         before = count_created()
-        out1 = run(["run_signup_batch.py", "--count", str(SIGNUPS_PER_CYCLE)])
+        new = 0
+        batch = 0
+        out1 = out2 = out3 = ""
+        started = time.time()
+        # continuous: batches back-to-back until the time budget runs out
+        while (time.time() - started) < BUDGET_MIN * 60 and not (HERE / "STOP").exists():
+            batch += 1
+            out1 = run(["run_signup_batch.py", "--count", str(BATCH)])
+            mid = count_created()
+            got = max(0, mid - before - new)
+            new += got
+            out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
+            out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
+            print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
+            if got == 0 and batch >= 2:
+                # two empty batches in a row -> something is broken; let the
+                # next tick try with a fresh engine rather than hammering
+                break
         after = count_created()
-        new = max(0, after - before)
-        out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
-        out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
         queued = out2.count("queued order")
         st = {}
         try:
