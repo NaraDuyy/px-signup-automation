@@ -26,7 +26,7 @@ from px_solver import load_env, solve_px
 load_env()
 
 PORT = 9225
-DRIVER_VERSION = "2026-11-18 a"   # printed on start so a log proves which code ran
+DRIVER_VERSION = "2026-11-18 b"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
 try:
     import proxy_config
@@ -488,6 +488,11 @@ def main():
                                               + (e.getAttribute('aria-label')||'')))
          """))
     print(f"gender {b_gender}: {'clicked' if g else 'not found'}")
+    if not g:
+        print("  buttons on page: " + str(ev(ws, """
+            JSON.stringify(Array.from(document.querySelectorAll('button'))
+              .map(b => (b.innerText||'').trim()).filter(Boolean))
+        """)))
     w32.pause("medium")
 
     if classic:
@@ -625,17 +630,32 @@ def main():
                     save_account(rob)
                     return 0
                 w32.pause("medium")
-                # capture the final Continue BEFORE the UA flip: the app-UA page is
-                # a stub, so the element is gone the moment we switch identity
-                cont_rect = os_rect(
-                    "Array.from(document.querySelectorAll('button'))"
-                    ".find(b => /\\bcontinue\\b/i.test((b.innerText||'').trim()))")
+                # capture every enabled button BEFORE the UA flip (the app-UA page
+                # is a stub) and pick the submit-ish one by text after the flip
+                buttons = ev(ws, """
+                  JSON.stringify(Array.from(document.querySelectorAll('button'))
+                    .filter(b => !b.disabled && b.offsetParent !== null)
+                    .map(b => { const r = b.getBoundingClientRect();
+                      return {t: (b.innerText||'').trim(),
+                              x: Math.round(r.x + r.width/2),
+                              y: Math.round(r.y + r.height/2)}; }))
+                """) or "[]"
                 rpc(ws, "Network.setUserAgentOverride", {"userAgent": APP_UA})
                 print("UA flipped to the Roblox app identity")
                 w32.pause("short")
-                if cont_rect:
-                    w32.click_at(cont_rect["x"], cont_rect["y"])
+                import json as _json
+                try:
+                    cands = _json.loads(buttons)
+                except Exception:
+                    cands = []
+                target = next((c for c in cands
+                               if any(k in (c.get("t") or "").lower()
+                                      for k in ("continue", "sign up", "signup", "create"))),
+                              cands[-1] if cands else None)
+                if target:
+                    w32.click_at(target["x"], target["y"])
                     ok2 = True
+                    print(f"  final button picked: {target.get('t')!r} at ({target['x']},{target['y']})")
                 else:
                     ok2 = os_click_btn("\\bcontinue\\b")
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
