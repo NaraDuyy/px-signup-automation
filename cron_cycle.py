@@ -54,6 +54,16 @@ def run(args, timeout=3600):
         return f"ERROR {type(e).__name__}: {e}"
 
 
+def mint_screen():
+    """Re-snapshot PX mintability: good IPs decay within the hour."""
+    try:
+        out = run(["mint_health.py", "--workers", "10"])
+        tail = [l for l in (out or "").splitlines() if "mintable:" in l]
+        print("  mint: " + (tail[-1] if tail else "no summary"), flush=True)
+    except Exception as e:
+        print(f"  mint screen failed: {type(e).__name__}", flush=True)
+
+
 def count_created():
     try:
         return len([l for l in (HERE / "created.txt").read_text(
@@ -95,12 +105,7 @@ def main():
             print(f"diag failed: {type(e).__name__}")
         # fresh mint snapshot at the start of every cycle: a proxy that passed an
         # hour ago may already be refused, and a stale list wastes account attempts
-        try:
-            mint = run(["mint_health.py", "--workers", "8"])
-            tail = [l for l in (mint or "").splitlines() if "mintable:" in l]
-            print("  " + (tail[-1] if tail else "mint screen: no summary"), flush=True)
-        except Exception as e:
-            print(f"mint screen failed: {type(e).__name__}", flush=True)
+        mint_screen()
         before = count_created()
         new = 0
         batch = 0
@@ -116,6 +121,7 @@ def main():
             out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
             out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
+            mint_screen()
             if got == 0 and batch >= 2:
                 # two empty batches in a row -> something is broken; let the
                 # next tick try with a fresh engine rather than hammering
