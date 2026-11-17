@@ -26,6 +26,7 @@ from px_solver import load_env, solve_px
 load_env()
 
 PORT = 9225
+DRIVER_VERSION = "2026-11-18 a"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
 try:
     import proxy_config
@@ -130,6 +131,7 @@ CENTER = r"""
 
 
 def main():
+    print(f"driver {DRIVER_VERSION}", flush=True)
     DIRECT = not PROXY
     if DIRECT:
         print("DIRECT mode (home connection): no proxy, no minted cookies")
