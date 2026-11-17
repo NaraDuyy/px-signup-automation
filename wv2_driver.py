@@ -332,11 +332,15 @@ def main():
     def select_shown(sid):
         try:
             return ev(ws, f"""
-                (() => {{ const s = document.getElementById('{sid}');
-                  if (!s) return '?';
-                  if (s.tagName === 'SELECT' && s.selectedOptions[0])
-                    return s.selectedOptions[0].text;
-                  return (s.innerText||'').trim().split('\\n')[0].slice(0,20); }})()
+                (() => {{
+                  const host = document.getElementById('{sid}');
+                  if (!host) return '?';
+                  if (host.tagName === 'SELECT' && host.selectedOptions[0])
+                    return host.selectedOptions[0].text;
+                  const btn = host.querySelector('button[role=combobox], button');
+                  const t = (btn ? btn.innerText : host.innerText) || '';
+                  return t.replace(/\\u001f/g, '').trim().split('\\n')[0].slice(0,20);
+                }})()
             """)
         except Exception:
             return '?'
@@ -401,27 +405,36 @@ def main():
         # Radix dropdown: click trigger, then POLL for the option leaf (the
         # portal can take a beat) and click it; retry the whole pick up to 3x.
         def pick_wizard(trig, want):
+            # the widget is a DIV wrapping BUTTON[role=combobox]; click the button,
+            # then the option leaves appear (their text may carry a U+001F marker)
+            trigger_js = (f"(document.querySelector('#{trig} button[role=combobox]')"
+                          f" || document.getElementById('{trig}'))")
             for attempt in range(4):
                 ok_click = False
                 for _w in range(10):                 # trigger may still render
-                    ok_click = os_click_expr(f"document.getElementById('{trig}')")
+                    ok_click = os_click_expr(trigger_js)
                     if ok_click:
                         break
                     time.sleep(1)
                 if not ok_click:
                     continue
-                for _ in range(6):
+                for _ in range(8):
                     time.sleep(0.5)
                     r = os_rect(f"""
-                      Array.from(document.querySelectorAll('*'))
-                        .filter(e => e.offsetParent !== null && e.children.length === 0
-                                  && (e.textContent || '').trim() === '{want}')
-                        .pop()
+                      (() => {{
+                        const want = '{want}'.toLowerCase();
+                        const clean = s => (s || '').replace(/\\u001f/g, '').trim().toLowerCase();
+                        const cands = Array.from(document.querySelectorAll(
+                            '[role=option], [role=menuitem], div, li, span'))
+                          .filter(e => e.offsetParent !== null && e.children.length === 0
+                                    && clean(e.textContent) === want);
+                        return cands[cands.length - 1] || null;
+                      }})()
                     """)
                     if r:
                         w32.click_at(r["x"], r["y"])
                         break
-                time.sleep(0.4)
+                time.sleep(0.5)
                 if want.lower() in str(select_shown(trig)).lower():
                     return f"picked (shows {select_shown(trig)!r})"
                 w32.press_key(27)  # Esc closes a stray popup before retrying
@@ -431,6 +444,8 @@ def main():
         for trig, want in (("MonthDropdown", b_month), ("DayDropdown", b_day),
                            ("YearDropdown", b_year)):
             print(f"  {trig} <- {want}: {pick_wizard(trig, want)}")
+        w32.press_key(27)          # make sure no option portal is left open
+        w32.pause("short")
     w32.pause("medium")
 
     # 2) username -- OS click, select-all, OS type
