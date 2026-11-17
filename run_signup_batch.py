@@ -103,6 +103,8 @@ def main():
     ap.add_argument("--count", type=int, default=3)
     ap.add_argument("--start-index", type=int, default=0,
                     help="skip the first N proxies (already used)")
+    ap.add_argument("--attempts", type=int, default=3,
+                    help="per account: try this many proxies before giving up")
     args = ap.parse_args()
 
     cfgs = proxy_config.load_all()
@@ -111,27 +113,50 @@ def main():
         health = list(ex.map(proxy_health.check, cfgs))
     alive = [c for c, h in zip(cfgs, health) if h["alive"]]
     print(f"alive: {len(alive)}/{len(cfgs)}")
-    pool = alive[args.start_index:] or alive
+
+    good_file = HERE / "proxy_good.txt"
+    good = set()
+    if good_file.exists():
+        good = {l.strip() for l in
+                good_file.read_text(encoding="utf-8").splitlines() if l.strip()}
+    if good:
+        pool = [c for c in alive if f"{c['host']}:{c['port']}" in good]
+        print(f"mintable pool: {len(pool)} (from proxy_good.txt)")
+        if not pool:
+            print("proxy_good.txt is stale — re-screening the pool ...")
+            subprocess.run([PY, "-u", "mint_health.py"], cwd=str(HERE), env=clean_env())
+            good = {l.strip() for l in
+                    good_file.read_text(encoding="utf-8").splitlines() if l.strip()}
+            pool = [c for c in alive if f"{c['host']}:{c['port']}" in good]
+    else:
+        pool = alive
+    pool = pool[args.start_index:] or pool
     if not pool:
-        print("no alive proxies")
+        print("no usable proxies")
         return 2
 
     made, tried = [], 0
     import random
-    if args.count <= len(pool):
-        picks = random.sample(pool, args.count)      # random, no repeats
-    else:
-        picks = [random.choice(pool) for _ in range(args.count)]
-    for i, cfg in enumerate(picks, 1):
-        tried += 1
-        print(f"\n=== SIGNUP {i}/{args.count} on {cfg['host']}:{cfg['port']} ===")
-        line = one_account(cfg, f"{int(time.time())}_{i}")
+    bag = list(pool)
+    random.shuffle(bag)
+    for i in range(1, args.count + 1):
+        line = None
+        for attempt in range(1, args.attempts + 1):
+            if not bag:
+                bag = list(pool)
+                random.shuffle(bag)
+            cfg = bag.pop()
+            tried += 1
+            print(f"\n=== SIGNUP {i}/{args.count} attempt {attempt}/{args.attempts}"
+                  f" on {cfg['host']}:{cfg['port']} ===")
+            line = one_account(cfg, f"{int(time.time())}_{i}_{attempt}")
+            if line:
+                break
+            print("  FAILED (see sig_*_driver.log)")
         if line:
             user = line.split(":", 1)[0]
             made.append(user)
             print(f"  created: {user}")
-        else:
-            print("  FAILED (see sig_*_driver.log)")
     print(f"\n=== SIGNUP SUMMARY: {len(made)}/{args.count} created ===")
     for u in made:
         print(" ", u)
