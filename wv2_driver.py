@@ -424,9 +424,13 @@ def main():
                       (() => {{
                         const want = '{want}'.toLowerCase();
                         const clean = s => (s || '').replace(/\\u001f/g, '').trim().toLowerCase();
+                        const shown = e => {{
+                          const b = e.getBoundingClientRect();
+                          return b.width > 0 && b.height > 0;   // offsetParent is null in portals
+                        }};
                         const cands = Array.from(document.querySelectorAll(
                             '[role=option], [role=menuitem], div, li, span'))
-                          .filter(e => e.offsetParent !== null && e.children.length === 0
+                          .filter(e => shown(e) && e.children.length === 0
                                     && clean(e.textContent) === want);
                         return cands[cands.length - 1] || null;
                       }})()
