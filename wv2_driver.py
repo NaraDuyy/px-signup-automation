@@ -172,17 +172,38 @@ def main():
         ev(ws, f"location.href = '{URL}'; 'go'")
     except Exception:
         pass
-    for _ in range(45):
+    # Wait for the form and NORMALISE the ids: the classic and wizard builds, and
+    # the French/US variants, ship different ids for the same inputs. Everything
+    # downstream talks to #signup-username / #signup-password, so map whatever the
+    # page actually has onto those ids once, here.
+    NORMALISE = """
+(() => {
+  const pick = (sels) => sels.map(s => document.querySelector(s)).find(Boolean) || null;
+  const u = pick(["#signup-username", "input[name='username']", "input[id*='username']",
+                  "input[autocomplete='username']"]);
+  if (u && u.id !== 'signup-username') u.id = 'signup-username';
+  const p = pick(["#signup-password", "#signup-v2-password", "input[type='password']",
+                  "input[id*='password']"]);
+  if (p && p.id !== 'signup-password' && p.id !== 'signup-v2-password') p.id = 'signup-password';
+  return JSON.stringify({u: !!u, p: !!p, uid: u ? u.id : null, pid: p ? p.id : null,
+                         rs: document.readyState, inputs: document.querySelectorAll('input').length});
+})()
+"""
+    rendered = False
+    last = ""
+    for _ in range(60):
         time.sleep(1)
         try:
-            if ev(ws, "!!document.getElementById('signup-username')"):
-                break
+            last = ev(ws, NORMALISE) or ""
         except Exception:
-            pass
-    else:
-        print("form did not render")
+            last = ""
+        if last.startswith("{") and '"u":true' in last.replace(" ", ""):
+            rendered = True
+            break
+    if not rendered:
+        print(f"form did not render | probe={last[:120]}")
         return 1
-    print("signup form rendered under Chrome UA")
+    print(f"signup form rendered under Chrome UA | {last[:100]}")
 
     if not DIRECT:
         for name, value in (out.get("cookies") or {}).items():
