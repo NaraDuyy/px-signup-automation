@@ -18,6 +18,7 @@ import psutil
 HERE = pathlib.Path(r"C:\Users\ADMIN\Desktop\roblox-account-checker")
 PY = r"C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\python.exe"
 LOCK = HERE / "cycle.lock"
+SIGNUPS_PER_CYCLE = 6      # 6/30min ≈ 1 account every 5 min
 
 
 def pid_alive(pid):
@@ -91,7 +92,7 @@ def main():
         except Exception as e:
             print(f"diag failed: {type(e).__name__}")
         before = count_created()
-        out1 = run(["run_signup_batch.py", "--count", "2"])
+        out1 = run(["run_signup_batch.py", "--count", str(SIGNUPS_PER_CYCLE)])
         after = count_created()
         new = max(0, after - before)
         out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
