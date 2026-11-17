@@ -26,6 +26,16 @@ PY = sys.executable
 TEMP = pathlib.Path(r"C:\Users\ADMIN\AppData\Local\Temp")
 
 
+def clean_env(extra=None):
+    """Strip inherited Hermes-venv PYTHONPATH/PYTHONHOME (cffi version clash
+    breaks pythonnet inside the WebView2 host)."""
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def kill_all():
     import psutil
     for p in psutil.process_iter(["pid", "cmdline"]):
@@ -63,7 +73,7 @@ def one_account(proxy_cfg, tag):
     profile.mkdir(parents=True, exist_ok=True)
     host = subprocess.Popen(
         [PY, "-u", "webview2_host.py"], cwd=str(HERE),
-        env={**os.environ, "WV2_PROFILE": str(profile)},
+        env=clean_env({"WV2_PROFILE": str(profile)}),
         stdout=open(HERE / f"sig_{tag}_host.log", "w"),
         stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
@@ -78,7 +88,8 @@ def one_account(proxy_cfg, tag):
     before = len(created_lines())
     with open(HERE / f"sig_{tag}_driver.log", "w") as fh:
         subprocess.run([PY, "-u", "wv2_driver.py"], cwd=str(HERE),
-                       stdout=fh, stderr=subprocess.STDOUT, timeout=1200)
+                       stdout=fh, stderr=subprocess.STDOUT, timeout=1200,
+                       env=clean_env())
     after = len(created_lines())
     kill_all()
     if after > before:

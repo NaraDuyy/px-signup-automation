@@ -1,0 +1,41 @@
+PATH=C:\Users\ADMIN\AppData\Local\hermes\tools\agent-browser-0.26.0-win32-x64\bin;C:\Users\ADMIN\AppData\Local\hermes\tools\cua-driver-0.21.0-win32-x64;C:\Users\ADMIN\AppData\Local\hermes\tools\ffmpeg-9.0.1-win32-x64\bin;C:\Users\ADMIN\AppData\Local\hermes\tools\git-2.53.0+3-win32-x64\cmd;C:\Users\ADMIN\AppData\Local\hermes\tools\git-2.53.0+3-win32-x64\usr\bin;C:\Users\ADMIN\AppData\Local\hermes\tools\npm-12.0.2-win32-x64;C:\Users\ADMIN\AppData\Local\hermes\tools\node-26.7.0-win32-x64;C:\Users\ADMIN\AppData\Local\hermes\tools\ripgrep-15.2.0-win32-x64;C:\Users\ADMIN\AppData\Local\hermes\tools\python-3.14.7+20260901-win32-x64;C:\Users\ADMIN\AppData\Local\hermes\hermes-agent\.hermes\bin;C:\Users\ADMIN\AppData\Local\hermes\installs\1f4cb262ade170d4\environments\b9a9e06db7be4690927586007abd8dec\venv\Scripts;C:\Users\ADMIN\AppData\Local\hermes\hermes-agent\.hermes\bin;C:\Users\ADMIN\AppData\Local\hermes\installs\1f4cb262ade170d4\environments\b9a9e06db7be4690927586007abd8dec\venv\Scripts;C:\Program Files (x86)\Common Files\Intel\Shared Libraries\redist\intel64\compiler;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\OpenSSH-Win64;C:\WINDOWS\System32\OpenSSH\;C:\Program Files\Git\cmd;C:\Program Files (x86)\cloudflared\;C:\Program Files\nodejs\;C:\Program Files\nodejs;C:\Program Files\dotnet\;C:\Program Files\Sunshine;C:\Program Files\Sunshine\tools;C:\Program Files\Cloudflare\Cloudflare WARP\;C:\Users\ADMIN\AppData\Local\hermes\bin;C:\Java\jdk-21.0.10+7\bin;C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\Scripts\;C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\;C:\Users\ADMIN\AppData\Local\Programs\Python\Python314\Scripts\;C:\Users\ADMIN\AppData\Local\Programs\Python\Python314\;C:\Users\ADMIN\AppData\Local\Programs\Python\Launcher\;C:\Users\ADMIN\AppData\Local\Microsoft\WindowsApps;C:\Users\ADMIN\AppData\Local\Programs\Microsoft VS Code\bin;C:\Users\ADMIN\AppData\Roaming\npm;C:\Users\ADMIN\.local\bin;C:\Users\ADMIN\tools\rtk;C:\Users\ADMIN\AppData\Local\Programs\gh\bin
+SYSTEMROOT=C:\WINDOWS
+WINDIR=C:\WINDOWS
+COMSPEC=C:\WINDOWS\system32\cmd.exe
+USERPROFILE=C:\Users\ADMIN
+TEMP=C:\Users\ADMIN\AppData\Local\Temp
+PYTHONNET_RUNTIME=<unset>
+PYTHONNET_PYDLL=<unset>
+DOTNET_ROOT=<unset>
+SESSIONNAME=Console
+PROCESSOR_ARCHITECTURE=AMD64
+probe rc=1
+probe stdout=
+probe stderr=h: this is the 'cffi' package version %s, located in %r.  When we import the top-level '_cffi_backend' extension module, we get version %s, located in %r.  The two versions should be equal; check your installation." % (
+        __version__, __file__,
+        backend.__version__, backend.__file__))
+Exception: Version mismatch: this is the 'cffi' package version 2.1.1, located in 'C:\\Users\\ADMIN\\AppData\\Local\\hermes\\installs\\1f4cb262ade170d4\\environments\\b9a9e06db7be4690927586007abd8dec\\venv\\Lib\\site-packages\\cffi\\api.py'.  When we import the top-level '_cffi_backend' extension module, we get version 2.0.0, located in 'C:\\Users\\ADMIN\\AppData\\Local\\Programs\\Python\\Python313\\Lib\\site-packages\\_cffi_backend.cp313-win_amd64.pyd'.  The two versions should be equal; check your installation.
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import sys;sys.path.insert(0,'.');import webview2_host;print('IMPORT OK')
+                                      ^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ADMIN\Desktop\roblox-account-checker\webview2_host.py", line 30, in <module>
+    import clr
+  File "C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\Lib\site-packages\clr.py", line 6, in <module>
+    load()
+    ~~~~^^
+  File "C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\Lib\site-packages\pythonnet\__init__.py", line 133, in load
+    set_runtime_from_env()
+    ~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\Lib\site-packages\pythonnet\__init__.py", line 114, in set_runtime_from_env
+    runtime = _create_runtime_from_spec(spec)
+  File "C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\Lib\site-packages\pythonnet\__init__.py", line 90, in _create_runtime_from_spec
+    raise RuntimeError(
+    ...<2 lines>...
+    ) from exc
+RuntimeError: Failed to create a .NET runtime (netfx) using the
+                parameters {}.
+

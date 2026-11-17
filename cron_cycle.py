@@ -28,10 +28,22 @@ def pid_alive(pid):
         return False
 
 
+def clean_env(extra=None):
+    """Strip inherited Hermes-venv PYTHONPATH/PYTHONHOME: they make cffi resolve
+    to the venv copy (2.1.1) against Python313's _cffi_backend (2.0.0), and
+    pythonnet dies before creating any runtime."""
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def run(args, timeout=3600):
     try:
         r = subprocess.run([PY, "-u"] + args, cwd=str(HERE),
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, timeout=timeout,
+                           env=clean_env())
         return (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
@@ -60,6 +72,24 @@ def main():
         LOCK.unlink(missing_ok=True)
     LOCK.write_text(str(os.getpid()), encoding="utf-8")
     try:
+        # diagnostic: capture the cron environment + a host-import probe
+        try:
+            with open(HERE / "cron_diag.txt", "w", encoding="utf-8") as f:
+                for k in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE",
+                          "TEMP", "PYTHONNET_RUNTIME", "PYTHONNET_PYDLL",
+                          "DOTNET_ROOT", "SESSIONNAME", "PROCESSOR_ARCHITECTURE"):
+                    f.write(f"{k}={os.environ.get(k, '<unset>')}\n")
+                probe = subprocess.run(
+                    [PY, "-c",
+                     "import sys;sys.path.insert(0,'.');import webview2_host;"
+                     "print('IMPORT OK')"],
+                    cwd=str(HERE), capture_output=True, text=True, timeout=120,
+                    env=clean_env())
+                f.write(f"probe rc={probe.returncode}\n")
+                f.write("probe stdout=" + (probe.stdout or "")[-500:] + "\n")
+                f.write("probe stderr=" + (probe.stderr or "")[-2000:] + "\n")
+        except Exception as e:
+            print(f"diag failed: {type(e).__name__}")
         before = count_created()
         out1 = run(["run_signup_batch.py", "--count", "2"])
         after = count_created()
