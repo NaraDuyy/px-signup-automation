@@ -14,6 +14,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import time
 
 import requests
@@ -23,7 +24,7 @@ import proxy_health
 
 HERE = pathlib.Path(__file__).parent
 PY = sys.executable
-TEMP = pathlib.Path(r"C:\Users\ADMIN\AppData\Local\Temp")
+TEMP = pathlib.Path(os.environ.get("TEMP") or tempfile.gettempdir())
 
 
 def clean_env(extra=None):

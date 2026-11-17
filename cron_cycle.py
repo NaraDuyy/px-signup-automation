@@ -15,8 +15,8 @@ import time
 
 import psutil
 
-HERE = pathlib.Path(r"C:\Users\ADMIN\Desktop\roblox-account-checker")
-PY = r"C:\Users\ADMIN\AppData\Local\Programs\Python\Python313\python.exe"
+HERE = pathlib.Path(__file__).parent
+PY = sys.executable
 LOCK = HERE / "cycle.lock"
 SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
 BATCH = 2                  # accounts per inner batch (submit after each)

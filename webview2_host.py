@@ -14,8 +14,12 @@ import os
 import sys
 import time
 
-SDK = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\lib\net462"
-NATIVE = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\build\native\x64"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+SDK = os.path.join(_HERE, "wv2sdk", "lib", "net462")
+NATIVE = os.path.join(_HERE, "wv2sdk", "build", "native", "x64")
+if not os.path.isdir(SDK):      # local dev copy keeps the SDK in the Hermes cache
+    SDK = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\lib\net462"
+    NATIVE = r"C:\Users\ADMIN\AppData\Local\hermes\cache\scratch\wv2sdk\build\native\x64"
 os.environ["PATH"] = NATIVE + ";" + os.environ.get("PATH", "")
 sys.path.insert(0, SDK)
 
@@ -45,7 +49,7 @@ from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
 
 PORT = 9225
 USER_DATA = os.environ.get("WV2_PROFILE",
-                            r"C:\Users\ADMIN\AppData\Local\Temp\wv2_profile")
+                            os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or _HERE, "wv2_profile"))
 URL = "https://www.roblox.com/createaccount"
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 "
