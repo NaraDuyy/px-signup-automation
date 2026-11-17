@@ -271,7 +271,8 @@ def main():
             Array.from(document.querySelectorAll('button,[role=button]'))
               .filter(b => b.offsetParent !== null && !b.disabled
                        && b.getAttribute('aria-disabled') !== 'true')
-              .find(b => /{regex}/i.test((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||'')))
+              .find(b => /{regex}/i.test(((b.innerText||'').trim()) + ' '
+                                         + (b.getAttribute('aria-label')||'')))
         """)
 
     # --- randomly unique identity per signup (env can override any field)
@@ -479,10 +480,13 @@ def main():
     print(f"username typed: {uval}")
 
     # 3) gender -- OS click on the random gender's control
-    g = os_click_btn(f"^{b_gender.lower()}$") or os_click_expr(f"""
-        Array.from(document.querySelectorAll('input[type=radio],label'))
-          .find(e => e.offsetParent !== null && /{b_gender}/i.test((e.innerText||'') + (e.value||'')))
-    """)
+    g = (os_click_btn(f"^{b_gender.lower()}$")
+         or os_click_expr(f"""
+            Array.from(document.querySelectorAll('[role=radio],input[type=radio],label,div,span'))
+              .find(e => e.offsetParent !== null && e.children.length === 0
+                      && /^{b_gender}$/i.test(((e.innerText||'').trim()) + ' '
+                                              + (e.getAttribute('aria-label')||'')))
+         """))
     print(f"gender {b_gender}: {'clicked' if g else 'not found'}")
     w32.pause("medium")
 
