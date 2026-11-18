@@ -53,7 +53,7 @@ def main():
     good, bad = [], []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
         for cfg, ok, took, detail in ex.map(mintable, cfgs):
-            tag = f"{cfg['host']}:{cfg['port']}"
+            tag = f"{cfg.get('user', '')}@{cfg['host']}:{cfg['port']}"
             if ok:
                 good.append(tag)
                 print(f"MINT OK   {tag:32} {took}", flush=True)

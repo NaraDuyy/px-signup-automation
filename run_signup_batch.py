@@ -59,6 +59,11 @@ def cdp_alive():
         return False
 
 
+def ident(cfg):
+    """Proxy identity: Nettify sessions share host:port and differ by user."""
+    return f"{cfg.get('user', '')}@{cfg['host']}:{cfg['port']}"
+
+
 def created_lines():
     f = HERE / "created.txt"
     if not f.exists():
@@ -120,14 +125,14 @@ def main():
         good = {l.strip() for l in
                 good_file.read_text(encoding="utf-8").splitlines() if l.strip()}
     if good:
-        pool = [c for c in alive if f"{c['host']}:{c['port']}" in good]
+        pool = [c for c in alive if ident(c) in good]
         print(f"mintable pool: {len(pool)} (from proxy_good.txt)")
         if not pool:
             print("proxy_good.txt is stale — re-screening the pool ...")
             subprocess.run([PY, "-u", "mint_health.py"], cwd=str(HERE), env=clean_env())
             good = {l.strip() for l in
                     good_file.read_text(encoding="utf-8").splitlines() if l.strip()}
-            pool = [c for c in alive if f"{c['host']}:{c['port']}" in good]
+            pool = [c for c in alive if ident(c) in good]
     else:
         pool = alive
     pool = pool[args.start_index:] or pool
