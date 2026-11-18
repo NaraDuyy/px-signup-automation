@@ -126,9 +126,9 @@ def main():
                 f.write("probe stderr=" + (probe.stderr or "")[-2000:] + "\n")
         except Exception as e:
             print(f"diag failed: {type(e).__name__}")
-        # fresh mint snapshot at the start of every cycle: a proxy that passed an
-        # hour ago may already be refused, and a stale list wastes account attempts
-        pool_topup()
+        # the pool is owned by proxy_keeper.py (a separate scheduled task): it keeps
+        # a standing stock of mintable exits and publishes proxy.txt/proxy_good.txt.
+        # Topping up here as well would overwrite that stock mid-cycle.
         before = count_created()
         new = 0
         batch = 0
@@ -137,7 +137,6 @@ def main():
         # continuous: batches back-to-back until the time budget runs out
         while (time.time() - started) < BUDGET_MIN * 60 and not (HERE / "STOP").exists():
             batch += 1
-            pool_topup()          # fresh sessions: minted IPs die within minutes
             out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "4"])
             mid = count_created()
             got = max(0, mid - before - new)

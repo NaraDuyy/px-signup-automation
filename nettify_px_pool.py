@@ -152,6 +152,18 @@ def main():
         return 3
     out = HERE / args.out
     out.write_text("\n".join(accepted) + "\n", encoding="utf-8")
+    # remember what minted so the next run can reuse these exits first
+    now = int(time.time())
+    old = {}
+    if KEEP.exists():
+        for row in KEEP.read_text(encoding="utf-8", errors="replace").splitlines():
+            ts, _, proxy = row.partition("\t")
+            if proxy.strip():
+                old[proxy.strip()] = ts
+    for proxy in accepted:
+        old[proxy] = str(now)
+    KEEP.write_text("".join(f"{ts}\t{proxy}\n" for proxy, ts in old.items()),
+                    encoding="utf-8")
     print(f"wrote {len(accepted)} proxies -> {out}", flush=True)
     return 0
 
