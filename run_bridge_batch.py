@@ -13,6 +13,7 @@ Repeat --poll freely; state lives in bridge_state.json and is resumable.
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 import time
@@ -184,7 +185,7 @@ def main():
     ap.add_argument("--submit", action="store_true")
     ap.add_argument("--poll", action="store_true")
     ap.add_argument("--status", action="store_true")
-    ap.add_argument("--region", default="US")
+    ap.add_argument("--region", default=os.environ.get("BYPASS_REGION", "NL"))
     ap.add_argument("--fallback-getcookie", action="store_true",
                     help="for bypass rows that came back dead, mint via getcookie")
     args = ap.parse_args()

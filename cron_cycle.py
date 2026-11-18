@@ -143,7 +143,8 @@ def main():
             mid = count_created()
             got = max(0, mid - before - new)
             new += got
-            out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
+            out2 = run(["run_bridge_batch.py", "--submit", "--region",
+                        os.environ.get("BYPASS_REGION", "NL")])
             out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
             if got:
