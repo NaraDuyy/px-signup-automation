@@ -32,7 +32,7 @@ from px_solver import load_env, solve_px
 load_env()
 
 PORT = 9225
-DRIVER_VERSION = "2026-11-18 c"   # printed on start so a log proves which code ran
+DRIVER_VERSION = "2026-11-18 d"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
 try:
     import proxy_config
@@ -273,12 +273,18 @@ def main():
         return True
 
     def os_click_btn(regex):
+        # note: buttons inside a fixed-position wizard overlay have offsetParent
+        # === null, so test real geometry instead of the offsetParent flag
         return os_click_expr(f"""
-            Array.from(document.querySelectorAll('button,[role=button]'))
-              .filter(b => b.offsetParent !== null && !b.disabled
-                       && b.getAttribute('aria-disabled') !== 'true')
-              .find(b => /{regex}/i.test(((b.innerText||'').trim()) + ' '
-                                         + (b.getAttribute('aria-label')||'')))
+            (() => {{
+              const shown = e => {{ const b = e.getBoundingClientRect();
+                                   return b.width > 0 && b.height > 0; }};
+              return Array.from(document.querySelectorAll('button,[role=button]'))
+                .filter(b => shown(b) && !b.disabled
+                         && b.getAttribute('aria-disabled') !== 'true')
+                .find(b => /{regex}/i.test(((b.innerText||'').trim()) + ' '
+                                           + (b.getAttribute('aria-label')||'')));
+            }})()
         """)
 
     # --- randomly unique identity per signup (env can override any field)
@@ -590,9 +596,11 @@ def main():
             pw_screen = "choose how you sign in" in body_l
             cont = ev(ws, """
                 (() => {
+                  const shown = e => { const b = e.getBoundingClientRect();
+                                       return b.width > 0 && b.height > 0; };
                   const bs = Array.from(document.querySelectorAll('button,[role=button]'))
-                    .filter(b => b.offsetParent !== null);
-                  const lab = b => ((b.innerText||'') + ' ' + (b.getAttribute('aria-label')||''));
+                    .filter(b => shown(b));
+                  const lab = b => ((b.innerText||'').trim() + ' ' + (b.getAttribute('aria-label')||''));
                   const c = bs.find(b => /\\bcontinue\\b/i.test(lab(b)));
                   return c ? !(c.disabled || c.getAttribute('aria-disabled') === 'true') : null;
                 })()
