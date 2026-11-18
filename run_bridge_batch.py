@@ -47,7 +47,7 @@ def accounts_with_cookies():
     return out
 
 
-REST_MIN, REST_MAX = 30 * 60, 60 * 60      # a fresh account must rest 30-60 min
+REST_MIN, REST_MAX = 20 * 60, 40 * 60      # fresh account must rest 20-40 min
 
 
 def created_times():
@@ -120,6 +120,9 @@ def import_success(st, user, cookie):
     # ALWAYS record the refreshed cookie first — ZeroFarm imports from this file
     with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
         f.write(f"{user}:{pwd}:{cookie}\n")   # raw cookie, no prefix
+    # record WHEN the cookie was globalized: ZeroFarm waits again before import
+    with open(HERE / "bypass_at.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"user": user, "ts": time.time()}) + "\n")
     if os.environ.get("FARMSYNC_SYNC", "0") == "1":
         folder = bridge.resolve_folder("original")
         status, info = bridge.fs_create({"username": user, "password": pwd,

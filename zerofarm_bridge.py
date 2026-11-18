@@ -18,7 +18,9 @@ import argparse
 import json
 import os
 import pathlib
+import random
 import sys
+import time
 
 import requests
 
@@ -155,6 +157,23 @@ def cmd_list():
               f"ends={r.get('endsAt', r.get('periodEnd', '?'))}")
 
 
+REST2_MIN, REST2_MAX = 20 * 60, 40 * 60    # post-bypass hold before the import
+
+
+def load_bypass_times():
+    """When each account's cookie was globalized (bypass_at.jsonl)."""
+    p = HERE / "bypass_at.jsonl"
+    out = {}
+    if p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+                out[d["user"]] = float(d["ts"])
+            except Exception:
+                continue
+    return out
+
+
 def parse_fresh():
     """Usernames whose cookie bonevn has already refreshed (the live ones)."""
     p = HERE / "bypass_result.txt"
@@ -223,6 +242,28 @@ def cmd_import(folder_name):
               f"accounts whose bypass has not finished)")
     else:
         todo = [(u, line) for u, line in all_rows if u not in already]
+
+    # stage 2 rest: the cookie was globalized a moment ago; give the account
+    # another 20-40 min before ZeroFarm's boxes log in and join a game
+    times = load_bypass_times()
+    mat = state.setdefault("maturity", {})
+    now = time.time()
+    ready, resting = [], 0
+    for u, line in todo:
+        if u not in mat:
+            born = times.get(u)
+            mat[u] = (born + random.uniform(REST2_MIN, REST2_MAX)) if born else now
+        if now >= mat[u]:
+            ready.append((u, line))
+        else:
+            resting += 1
+    if resting:
+        soonest = min((mat[u] - now) / 60 for u, _ in todo if (u, _) not in ready)
+        print(f"  {resting} account(s) resting after bypass (next ready in {soonest:.0f} min)")
+    todo = ready
+    if not todo:
+        save_state(state)
+        return 0
     print(f"folder {fname!r} ({fid}) | {len(todo)} missing of {len(all_rows)} local "
           f"(server has {len(already)})")
     if not todo:
