@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).parent
 PY = sys.executable
 LOCK = HERE / "cycle.lock"
 SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
-BATCH = 2                  # accounts per inner batch (submit after each)
+BATCH = 6                  # accounts per batch (>= instances so every worker is busy)
 BUDGET_MIN = 25            # keep under the 30m tick so the lock never skips
 
 
@@ -137,7 +137,8 @@ def main():
         # continuous: batches back-to-back until the time budget runs out
         while (time.time() - started) < BUDGET_MIN * 60 and not (HERE / "STOP").exists():
             batch += 1
-            out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "4"])
+            out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "4",
+                        "--instances", os.environ.get("INSTANCES", "3")])
             mid = count_created()
             got = max(0, mid - before - new)
             new += got

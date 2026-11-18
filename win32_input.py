@@ -182,3 +182,35 @@ def pause(kind="short"):
         time.sleep(random.uniform(0.9, 1.8))
     else:
         time.sleep(random.uniform(1.5, 3.0))
+
+
+# ---------------------------------------------------------------- input mutex
+# SendInput goes to whatever window owns the foreground, so two instances on the
+# same desktop would type into each other's forms. Every instance takes this
+# named mutex for the duration of its input phase.
+_INPUT_MUTEX = None
+
+
+def acquire_input_lock(timeout=600, name=r"Global\px_input_lock"):
+    """Block until this process owns the desktop input lock. Returns a handle."""
+    global _INPUT_MUTEX
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return None
+    WAIT_OBJECT_0, WAIT_ABANDONED, WAIT_TIMEOUT = 0x0, 0x80, 0x102
+    rc = kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+    if rc in (WAIT_OBJECT_0, WAIT_ABANDONED):
+        _INPUT_MUTEX = handle
+        return handle
+    kernel32.CloseHandle(handle)
+    return None
+
+
+def release_input_lock():
+    global _INPUT_MUTEX
+    if _INPUT_MUTEX:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.ReleaseMutex(_INPUT_MUTEX)
+        kernel32.CloseHandle(_INPUT_MUTEX)
+        _INPUT_MUTEX = None

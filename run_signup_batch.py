@@ -12,6 +12,7 @@ import argparse
 import concurrent.futures
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,23 +38,34 @@ def clean_env(extra=None):
     return env
 
 
-def kill_all():
+def kill_worker(host, profile):
+    """Kill only this instance's process tree (siblings must keep running)."""
     import psutil
-    for p in psutil.process_iter(["pid", "cmdline"]):
-        cl = " ".join(p.info["cmdline"] or [])
-        if "webview2_host.py" in cl or "wv2_driver.py" in cl:
+    if host is not None:
+        try:
+            proc = psutil.Process(host.pid)
+            for child in proc.children(recursive=True):
+                try:
+                    child.kill()
+                except Exception:
+                    pass
+            proc.kill()
+        except Exception:
+            pass
+    key = str(profile).lower()
+    for proc in psutil.process_iter(["pid", "cmdline"]):
+        cl = " ".join(proc.info["cmdline"] or []).lower()
+        if key and key in cl:
             try:
-                p.kill()
+                proc.kill()
             except Exception:
                 pass
-    subprocess.run(["cmd", "/c", "taskkill /F /IM msedgewebview2.exe"],
-                   capture_output=True)
-    time.sleep(2)
+    time.sleep(1)
 
 
-def cdp_alive():
+def cdp_alive(port=9225):
     try:
-        return requests.get("http://127.0.0.1:9225/json/version",
+        return requests.get(f"http://127.0.0.1:{port}/json/version",
                             timeout=3).status_code == 200
     except Exception:
         return False
@@ -72,34 +84,42 @@ def created_lines():
             if "_|WARNING:" in l]
 
 
-def one_account(proxy_cfg, tag):
-    proxy_config.write_proxy(proxy_cfg)
-    kill_all()
-    profile = TEMP / f"wv2_sig_{tag}"
+def one_account(proxy_cfg, tag, slot=None):
+    """Boot a host on the slot's port and drive one account on it."""
+    slot = slot or {"port": 9225, "profile": TEMP / f"wv2_sig_{tag}"}
+    port, profile = slot["port"], slot["profile"]
     profile.mkdir(parents=True, exist_ok=True)
+    proxy_url = proxy_config.url(proxy_cfg)
+    host_log = HERE / f"sig_{tag}_p{port}_host.log"
+    drv_log = HERE / f"sig_{tag}_p{port}_driver.log"
     host = subprocess.Popen(
         [PY, "-u", "webview2_host.py"], cwd=str(HERE),
-        env=clean_env({"WV2_PROFILE": str(profile)}),
-        stdout=open(HERE / f"sig_{tag}_host.log", "w"),
+        env=clean_env({"WV2_PROFILE": str(profile), "WV2_PORT": str(port),
+                       "WV2_PROXY": proxy_url}),
+        stdout=open(host_log, "w"),
         stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-    for _ in range(70):
+    for _ in range(90):
         time.sleep(1)
-        if cdp_alive():
+        if cdp_alive(port):
             break
     else:
-        print("  host did not boot")
-        kill_all()
+        print(f"  host did not boot on port {port}")
+        kill_worker(host, profile)
         return None
-    before = len(created_lines())
-    with open(HERE / f"sig_{tag}_driver.log", "w") as fh:
+    with open(drv_log, "w") as fh:
         subprocess.run([PY, "-u", "wv2_driver.py"], cwd=str(HERE),
-                       stdout=fh, stderr=subprocess.STDOUT, timeout=1200,
-                       env=clean_env())
-    after = len(created_lines())
-    kill_all()
-    if after > before:
-        return created_lines()[-1]
+                       stdout=fh, stderr=subprocess.STDOUT, timeout=1500,
+                       env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy_url}))
+    kill_worker(host, profile)
+    # attribute the result from THIS driver log, not the shared created.txt
+    text = drv_log.read_text(encoding="utf-8", errors="replace")
+    if "ACCOUNT CREATED" in text:
+        m = re.search(r"saved (\S+) to created\.txt", text)
+        if m:
+            for line in created_lines():
+                if line.startswith(m.group(1) + ":"):
+                    return line
     return None
 
 
@@ -110,6 +130,8 @@ def main():
                     help="skip the first N proxies (already used)")
     ap.add_argument("--attempts", type=int, default=3,
                     help="per account: try this many proxies before giving up")
+    ap.add_argument("--instances", type=int, default=1,
+                    help="parallel WebView2 windows (ports 9225..9225+N-1)")
     args = ap.parse_args()
 
     cfgs = proxy_config.load_all()
@@ -142,22 +164,47 @@ def main():
 
     made, tried = [], 0
     import random
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+
+    n_inst = max(1, args.instances)
+    slots = [{"port": 9225 + i,
+              "profile": TEMP / f"wv2_w{i}_{int(time.time())}"} for i in range(n_inst)]
+    free_slots = Queue()
+    for sl in slots:
+        free_slots.put(sl)
     bag = list(pool)
     random.shuffle(bag)
-    for i in range(1, args.count + 1):
+    bag_lock = threading.Lock()
+    _tl = threading.local()
+
+    def next_proxy():
+        with bag_lock:
+            if not bag:
+                bag.extend(pool)
+                random.shuffle(bag)
+            return bag.pop()
+
+    def account_job(i):
+        slot = getattr(_tl, "slot", None)
+        if slot is None:
+            slot = free_slots.get()
+            _tl.slot = slot
         line = None
         for attempt in range(1, args.attempts + 1):
-            if not bag:
-                bag = list(pool)
-                random.shuffle(bag)
-            cfg = bag.pop()
-            tried += 1
+            cfg = next_proxy()
             print(f"\n=== SIGNUP {i}/{args.count} attempt {attempt}/{args.attempts}"
-                  f" on {cfg['host']}:{cfg['port']} ===")
-            line = one_account(cfg, f"{int(time.time())}_{i}_{attempt}")
+                  f" on {cfg['host']}:{cfg['port']} (port {slot['port']}) ===", flush=True)
+            line = one_account(cfg, f"{int(time.time())}_{i}_{attempt}", slot)
             if line:
                 break
-            print("  FAILED (see sig_*_driver.log)")
+            print("  FAILED (see driver log)", flush=True)
+        return line
+
+    with ThreadPoolExecutor(max_workers=n_inst) as ex:
+        results = list(ex.map(account_job, range(1, args.count + 1)))
+    for line in results:
         if line:
             user = line.split(":", 1)[0]
             made.append(user)

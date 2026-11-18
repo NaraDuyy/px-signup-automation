@@ -31,7 +31,7 @@ from px_solver import load_env, solve_px
 
 load_env()
 
-PORT = 9225
+PORT = int(os.environ.get("WV2_PORT", "9225"))
 DRIVER_VERSION = "2026-11-18 d"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
 try:
@@ -245,6 +245,16 @@ def main():
     w32.set_scale(ev(ws, "window.innerWidth"))
     w32.focus()
     print(f"OS input ready (scale={w32._scale:.3f})")
+
+    # only one instance may drive the keyboard/mouse at a time; the others keep
+    # booting / minting / loading while they wait for this lock
+    _lock = w32.acquire_input_lock(timeout=900)
+    if _lock is None:
+        print("could not acquire the input lock; aborting this window")
+        return 4
+    import atexit
+    atexit.register(w32.release_input_lock)
+    print("input lock acquired")
 
     def os_rect(expr):
         return ev(ws, CENTER.replace("{EXPR}", expr))

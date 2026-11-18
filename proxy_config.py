@@ -124,7 +124,17 @@ def clear_active():
 
 
 def load():
-    """proxy.active > first proxy.txt line > WV2_PROXY env. Returns dict or None."""
+    """WV2_PROXY env > proxy.active > first proxy.txt line. Returns dict or None.
+
+    The env wins so a parallel worker can pin its own exit (WV2_PROXY) without
+    racing other instances over the shared proxy.active file.
+    """
+    env = os.environ.get("WV2_PROXY", "").strip()
+    if env and ("@" in env or "://" in env):
+        try:
+            return parse(env, _dotenv_host())
+        except ValueError:
+            pass
     if ACTIVE_FILE.exists():
         for line in ACTIVE_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
             line = line.strip()

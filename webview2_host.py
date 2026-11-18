@@ -47,7 +47,7 @@ from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
                                          CoreWebView2EnvironmentOptions,
                                          CoreWebView2Cookie)
 
-PORT = 9225
+PORT = int(os.environ.get("WV2_PORT", "9225"))
 USER_DATA = os.environ.get("WV2_PROFILE",
                             os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or _HERE, "wv2_profile"))
 URL = "https://www.roblox.com/createaccount"
