@@ -201,6 +201,39 @@ def server_accounts():
     return rows
 
 
+def cmd_fill_idle(folder_name, rental_id=None):
+    """Move IDLE accounts onto the rental so they start farming.
+
+    Moves by explicit ids, so running accounts are untouched — unlike a blanket
+    fill, which restarts the whole account group on the box.
+    """
+    rental = (rental_id or os.environ.get("ZEROFARM_FILL_RENTAL", "")).strip()
+    if not rental:
+        print("no rental configured")
+        return 0
+    accts = server_accounts()
+    idle = [a["id"] for a in accts.values()
+            if a.get("status") == "idle" and a.get("rentalId") is None]
+    if not idle:
+        print("no idle accounts to move")
+        return 0
+    try:
+        ins = api("GET", f"/rentals/{rental}/insights")
+        c = ins.get("counts") or {}
+        tabs = (ins.get("rental") or {}).get("tabs") or 0
+        on_rental = sum(int(c.get(k) or 0) for k in ("running", "waiting", "issue"))
+        free = max(0, int(tabs) - on_rental)
+    except Exception:
+        free = len(idle)
+    take = idle[:free] if free else []
+    if not take:
+        print(f"rental {rental} has no free tabs ({on_rental}/{tabs})")
+        return 0
+    res = api("POST", "/accounts/move", json={"ids": take, "rentalId": rental})
+    print(f"moved {len(take)} idle account(s) onto {rental} (free tabs were {free}): {res}")
+    return 0
+
+
 def cmd_revive(folder_name, wait_min=10):
     """Dead/401 accounts: ask bonevn getcookie for a fresh cookie, then swap them in.
 
@@ -394,6 +427,8 @@ def main():
                     help="import into the folder only; don't move them onto the rental")
     ap.add_argument("--limit", type=int, default=0,
                     help="with --direct: only the newest N accounts")
+    ap.add_argument("--fill-idle", action="store_true",
+                    help="move idle book accounts onto the rental so they start farming")
     ap.add_argument("--revive", action="store_true",
                     help="dead/401 accounts: get a fresh cookie from bonevn, re-import")
     ap.add_argument("--repair", action="store_true",
@@ -410,6 +445,8 @@ def main():
         return cmd_repair(args.folder) or 0
     if args.revive:
         return cmd_revive(args.folder) or 0
+    if args.fill_idle:
+        return cmd_fill_idle(args.folder, args.fill) or 0
     ap.print_help()
     return 0
 
