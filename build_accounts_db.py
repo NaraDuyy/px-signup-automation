@@ -8,9 +8,7 @@ Merges, by username:
   - ZeroFarm API       (folder, status, rental)
 
 Writes to the target folder:
-  accounts_db.jsonl   one JSON object per account (full detail)
-  accounts_db.csv     flat table for quick grep/Excel
-  README.md           schema + example queries
+  zerofarm-accounts.txt   user:password:cookie, one per line (import-ready)
 
 The files contain credentials. Keep them off git and off chat.
 """
@@ -146,26 +144,6 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     rows = sorted(accounts.values(), key=lambda r: r["username"].lower())
 
-    with open(OUT / "accounts_db.jsonl", "w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r, ensure_ascii=False) + "\n")
-
-    cols = ["username", "password", "cookie", "cookie_signup", "cookie_bypass",
-            "created_at", "bypass_at", "has_live_cookie"]
-    with open(OUT / "accounts_db.csv", "w", encoding="utf-8", newline="") as f:
-        import csv
-        w = csv.writer(f)
-        w.writerow(cols + ["zerofarm_status"])
-        for r in rows:
-            w.writerow([r.get(c, "") if not isinstance(r.get(c), float)
-                        else time_str(r.get(c)) for c in cols]
-                       + [(r.get("zerofarm") or {}).get("status", "")])
-
-    status_counts = {}
-    for r in rows:
-        s = (r.get("zerofarm") or {}).get("status", "not-imported")
-        status_counts[s] = status_counts.get(s, 0) + 1
-
     # the plain, import-ready list the other agent searches: user:pass:cookie
     lines = []
     for r in rows:
@@ -173,27 +151,12 @@ def main():
             lines.append(f"{r['username']}:{r.get('password', '')}:{r['cookie']}")
     (OUT / "zerofarm-accounts.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    (OUT / "README.md").write_text(f"""# Account database
-
-Built {__import__('datetime').datetime.now():%Y-%m-%d %H:%M} from created.txt,
-bypass_result.txt (local + VPS) and the ZeroFarm API.
-
-- `accounts_db.jsonl` — one object per account: username, password,
-  cookie (live: bypass if present, else signup), cookie_signup, cookie_bypass,
-  created_at / bypass_at (unix), zerofarm{{status,folderId,rentalId}}, sources
-- `accounts_db.csv` — same flat, for grep/Excel
-
-Totals: **{len(rows)} accounts** — {json.dumps(status_counts)}
-
-Example queries:
-
-```bash
-grep -i "orca" accounts_db.csv
-python -c "import json;[print(r['username'], r['cookie'][:24]) for r in map(json.loads, open('accounts_db.jsonl')) if (r.get('zerofarm') or {{}}).get('status')=='running']"
-```
-""", encoding="utf-8")
-    print(f"wrote {len(rows)} accounts -> {OUT}")
-    print("status:", status_counts)
+    print(f"wrote {len(lines)} accounts -> {OUT / 'zerofarm-accounts.txt'}")
+    counts = {}
+    for r in rows:
+        s = (r.get("zerofarm") or {}).get("status", "not-imported")
+        counts[s] = counts.get(s, 0) + 1
+    print("status:", counts)
 
 
 def time_str(ts):
