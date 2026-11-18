@@ -19,6 +19,14 @@ import px_solver
 
 HERE = pathlib.Path(__file__).parent
 GOOD = HERE / "proxy_good.txt"
+KEEP = HERE / "proxy_keep.txt"   # ts<TAB>proxy line, reused while still mintable
+
+
+def line_of(cfg):
+    """Rebuild the proxy.txt line for a parsed config."""
+    if cfg.get("user"):
+        return f"{cfg['user']}:{cfg['password']}@{cfg['host']}:{cfg['port']}"
+    return f"{cfg['host']}:{cfg['port']}"
 
 
 def mintable(cfg):

@@ -65,6 +65,27 @@ def mint_one(line):
         return False, line, f"{time.time()-t0:.1f}s", str(exc)[:90]
 
 
+KEEP = HERE / "proxy_keep.txt"
+KEEP_TTL = 45 * 60          # reuse a proven exit for this long before re-testing
+
+
+def load_keep():
+    """Proven proxies from mint_health, newest first, restricted to the TTL."""
+    if not KEEP.exists():
+        return []
+    now = time.time()
+    rows = []
+    for line in KEEP.read_text(encoding="utf-8", errors="replace").splitlines():
+        ts, _, proxy = line.partition("	")
+        try:
+            age = now - float(ts)
+        except ValueError:
+            continue
+        if proxy.strip() and age < KEEP_TTL:
+            rows.append(proxy.strip())
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--want", type=int, default=8, help="accepted proxies wanted")
@@ -88,6 +109,22 @@ def main():
 
     import random
     accepted, seen_ips, tried = [], set(), 0
+
+    # 1) try the exits that already proved mintable before spending new sessions
+    for proxy in load_keep():
+        if len(accepted) >= args.want:
+            break
+        cfg = proxy_config.parse(proxy, "eu.nettify.xyz")
+        if not cfg:
+            continue
+        ok, line, took, detail = mint_one(proxy_config.url(cfg))
+        if ok:
+            accepted.append(proxy)
+            print(f"  REUSE {proxy.split('@')[-1]:20} {took}", flush=True)
+        else:
+            print(f"  stale {proxy.split('@')[-1]:20} {took} {detail[:50]}", flush=True)
+    if accepted:
+        print(f"  reused {len(accepted)} of {args.want} wanted", flush=True)
     while len(accepted) < args.want and tried < args.max_lines:
         n = min(args.batch, args.max_lines - tried)
         lines = [nt.make_line(info["user"], info["pw"], args.server, "http",

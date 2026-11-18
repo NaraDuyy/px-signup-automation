@@ -129,7 +129,6 @@ def main():
         # fresh mint snapshot at the start of every cycle: a proxy that passed an
         # hour ago may already be refused, and a stale list wastes account attempts
         pool_topup()
-        mint_screen()
         before = count_created()
         new = 0
         batch = 0
@@ -149,7 +148,6 @@ def main():
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
             if got:
                 zerofarm_import()
-            mint_screen()
             if got == 0 and batch >= 2:
                 # two empty batches in a row -> something is broken; let the
                 # next tick try with a fresh engine rather than hammering

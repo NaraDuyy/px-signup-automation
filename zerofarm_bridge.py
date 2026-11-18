@@ -80,21 +80,49 @@ def ensure_folder(name, create=True):
 
 
 def read_created():
-    f = HERE / "created.txt"
-    if not f.exists():
-        return []
-    out = []
-    for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if "_|WARNING:" not in line:
-            continue
-        parts = line.split(":", 2)
-        if len(parts) < 3:
-            continue
-        user, pwd, cookie = parts[0], parts[1], parts[2]
-        cookie = cookie.split("_|WARNING:", 1)[0] + "_|WARNING:" + cookie.split("_|WARNING:", 1)[1]
-        out.append((user, f"{user}:{pwd}:{cookie}"))
-    return out
+    """Accounts from created.txt, with the post-bypass cookie when one exists.
+
+    bonevn's bypass logs in from its own exit and ROTATES .ROBLOSECURITY, so the
+    signup cookie is dead by the time an account is imported; bypass_result.txt
+    holds the refreshed one.
+    """
+    def parse(path):
+        rows = {}
+        p = HERE / path
+        if not p.exists():
+            return rows
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if "_|WARNING:" not in line:
+                continue
+            parts = line.split(":", 2)
+            if len(parts) == 3:
+                rows[parts[0]] = f"{parts[0]}:{parts[1]}:{parts[2]}"
+        return rows
+
+    base = parse("created.txt")
+    fresh = parse("bypass_result.txt")
+    if fresh:
+        print(f"using post-bypass cookies for {len(set(base) & set(fresh))} accounts")
+    base.update({u: line for u, line in fresh.items() if u in base})
+    return [(u, line) for u, line in base.items()]
+
+
+def server_users():
+    """Every username already on ZeroFarm (so re-imports are safe and self-healing)."""
+    names = set()
+    page = 1
+    while True:
+        d = api("GET", "/accounts", params={"pageSize": 100, "page": page})
+        items = d.get("accounts") or d.get("items") or []
+        for a in items:
+            if a.get("username"):
+                names.add(a["username"])
+        total = d.get("total") or 0
+        if not items or page * 100 >= total:
+            break
+        page += 1
+    return names
 
 
 def load_state():
@@ -127,12 +155,76 @@ def cmd_list():
               f"ends={r.get('endsAt', r.get('periodEnd', '?'))}")
 
 
+def parse_fresh():
+    """Usernames whose cookie bonevn has already refreshed (the live ones)."""
+    p = HERE / "bypass_result.txt"
+    if not p.exists():
+        return {}
+    out = {}
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "_|WARNING:" in line:
+            out[line.split(":", 1)[0]] = line.strip()
+    return out
+
+
+def server_accounts():
+    """Every account on ZeroFarm: username -> dict(id, status)."""
+    rows, page = {}, 1
+    while True:
+        d = api("GET", "/accounts", params={"pageSize": 100, "page": page})
+        items = d.get("accounts") or d.get("items") or []
+        for a in items:
+            if a.get("username"):
+                rows[a["username"]] = a
+        if not items or page * 100 >= (d.get("total") or 0):
+            break
+        page += 1
+    return rows
+
+
+def cmd_repair(folder_name):
+    """Delete accounts flagged issue/error and re-import them with the fresh cookie."""
+    fid, fname = ensure_folder(folder_name)
+    fresh = {}
+    p = HERE / "bypass_result.txt"
+    if p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "_|WARNING:" in line:
+                u = line.split(":", 1)[0]
+                fresh[u] = line.strip()
+    accts = server_accounts()
+    bad = [(u, a) for u, a in accts.items() if (a.get("status") in ("issue", "error", "dead", "locked")
+                                                and u in fresh)]
+    print(f"server accounts: {len(accts)} | flagged and repairable: {len(bad)}")
+    if not bad:
+        return 0
+    ids = [a["id"] for _, a in bad]
+    api("POST", "/accounts/delete", json={"ids": ids})
+    print(f"deleted {len(ids)} flagged accounts")
+    text = "\n".join(fresh[u] for u, _ in bad)
+    res = api("POST", "/accounts/import", json={"folderId": fid, "text": text})
+    print(f"re-imported from {fname}: {res}")
+    rental = os.environ.get("ZEROFARM_FILL_RENTAL", "").strip()
+    if rental:
+        print("fill:", api("POST", f"/rentals/{rental}/fill", json={"folderId": fid}))
+    return 0
+
+
 def cmd_import(folder_name):
     state = load_state()
     fid, fname = ensure_folder(folder_name)
     state["folders"][fname] = fid
-    todo = [(u, line) for u, line in read_created() if u not in state["imported"]]
-    print(f"folder {fname!r} ({fid}) | {len(todo)} new of {len(read_created())} accounts")
+    already = server_users()
+    all_rows = read_created()
+    fresh = parse_fresh()
+    if fresh:
+        todo = [(u, line) for u, line in all_rows if u not in already and u in fresh]
+        print(f"  (waiting for {len([u for u, _ in all_rows if u not in already]) - len(todo)} "
+              f"accounts whose bypass has not finished)")
+    else:
+        todo = [(u, line) for u, line in all_rows if u not in already]
+    print(f"folder {fname!r} ({fid}) | {len(todo)} missing of {len(all_rows)} local "
+          f"(server has {len(already)})")
     if not todo:
         save_state(state)
         return 0
@@ -169,6 +261,8 @@ def main():
     ap.add_argument("--import", dest="do_import", action="store_true", help="import new accounts")
     ap.add_argument("--folder", default=os.environ.get("ZEROFARM_FOLDER", "Adopt Me"))
     ap.add_argument("--fill", metavar="RENTAL_ID", help="fill a rental's free tabs")
+    ap.add_argument("--repair", action="store_true",
+                    help="delete issue/error accounts and re-import the fresh cookie")
     args = ap.parse_args()
     if args.list:
         return cmd_list()
@@ -176,6 +270,8 @@ def main():
         return cmd_import(args.folder) or 0
     if args.fill:
         return cmd_fill(args.fill, args.folder) or 0
+    if args.repair:
+        return cmd_repair(args.folder) or 0
     ap.print_help()
     return 0
 
