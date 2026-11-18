@@ -304,7 +304,7 @@ def cmd_repair(folder_name):
     return 0
 
 
-def cmd_import(folder_name, direct=False, limit=0):
+def cmd_import(folder_name, direct=False, limit=0, no_fill=False):
     """direct=True: import the SIGNUP cookie straight away, skipping both the rest
     gate and the bypass gate (used to test whether an NL-created cookie survives
     a direct join without being globalized)."""
@@ -369,7 +369,7 @@ def cmd_import(folder_name, direct=False, limit=0):
               f"duplicates={res.get('duplicates')} invalid={res.get('invalid')}")
     save_state(state)
     print(f"done: {total}")
-    rental = os.environ.get("ZEROFARM_FILL_RENTAL", "").strip()
+    rental = "" if no_fill else os.environ.get("ZEROFARM_FILL_RENTAL", "").strip()
     if rental and total["imported"]:
         res = api("POST", f"/rentals/{rental}/fill", json={"folderId": fid})
         print(f"filled rental {rental} from {fname}: {res}")
@@ -390,6 +390,8 @@ def main():
     ap.add_argument("--fill", metavar="RENTAL_ID", help="fill a rental's free tabs")
     ap.add_argument("--direct", action="store_true",
                     help="import the signup cookie immediately (no bypass, no rest)")
+    ap.add_argument("--no-fill", action="store_true",
+                    help="import into the folder only; don't move them onto the rental")
     ap.add_argument("--limit", type=int, default=0,
                     help="with --direct: only the newest N accounts")
     ap.add_argument("--revive", action="store_true",
@@ -400,7 +402,8 @@ def main():
     if args.list:
         return cmd_list()
     if args.do_import:
-        return cmd_import(args.folder, direct=args.direct, limit=args.limit) or 0
+        return cmd_import(args.folder, direct=args.direct, limit=args.limit,
+                      no_fill=args.no_fill) or 0
     if args.fill:
         return cmd_fill(args.fill, args.folder) or 0
     if args.repair:

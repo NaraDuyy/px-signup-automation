@@ -148,6 +148,7 @@ def main():
                 # two empty batches in a row -> something is broken; let the
                 # next tick try with a fresh engine rather than hammering
                 break
+        zerofarm_import()   # catch anything the last batch created
         after = count_created()
         fails = sum(1 for o in (out1,) if "Traceback" in o)
         print(f"cycle done: +{new} account(s) created ({after} total) | "
