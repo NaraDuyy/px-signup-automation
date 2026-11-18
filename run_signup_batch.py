@@ -11,6 +11,7 @@ Usage (through the `terminal` tool):
 import argparse
 import concurrent.futures
 import os
+import json
 import pathlib
 import re
 import subprocess
@@ -112,8 +113,14 @@ def one_account(proxy_cfg, tag, slot=None):
                        stdout=fh, stderr=subprocess.STDOUT, timeout=1500,
                        env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy_url}))
     kill_worker(host, profile)
-    # attribute the result from THIS driver log, not the shared created.txt
+    # remember WHEN it was born: the account must rest before its first login
     text = drv_log.read_text(encoding="utf-8", errors="replace")
+    if "ACCOUNT CREATED" in text:
+        m = re.search(r"saved (\S+) to created\.txt", text)
+        if m:
+            with open(HERE / "created_at.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"user": m.group(1), "ts": time.time()}) + "\n")
+    # attribute the result from THIS driver log, not the shared created.txt
     if "ACCOUNT CREATED" in text:
         m = re.search(r"saved (\S+) to created\.txt", text)
         if m:

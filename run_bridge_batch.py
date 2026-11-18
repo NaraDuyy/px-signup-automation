@@ -14,6 +14,7 @@ Repeat --poll freely; state lives in bridge_state.json and is resumable.
 import argparse
 import json
 import os
+import random
 import pathlib
 import sys
 import time
@@ -46,12 +47,50 @@ def accounts_with_cookies():
     return out
 
 
+REST_MIN, REST_MAX = 30 * 60, 60 * 60      # a fresh account must rest 30-60 min
+
+
+def created_times():
+    p = HERE / "created_at.jsonl"
+    out = {}
+    if p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+                out[d["user"]] = float(d["ts"])
+            except Exception:
+                continue
+    return out
+
+
 def cmd_submit(args):
     st = load_state()
     have = accounts_with_cookies()
     pending = [u for u in have if u not in st["accounts"]]
     if not pending:
         print("nothing new to submit")
+        return 0
+
+    # Rest gate: signing up, globalizing and joining from different IPs within
+    # minutes is what triggers Roblox's face lock. Each account gets a random
+    # 30-60 minute hold before its first login (the bypass).
+    times = created_times()
+    mat = st.setdefault("maturity", {})
+    now = time.time()
+    ready, resting = [], 0
+    for u in pending:
+        if u not in mat:
+            born = times.get(u)
+            mat[u] = (born + random.uniform(REST_MIN, REST_MAX)) if born else now
+        if now >= mat[u]:
+            ready.append(u)
+        else:
+            resting += 1
+    if resting:
+        soonest = min((mat[u] - now) / 60 for u in pending if u not in ready)
+        print(f"{resting} account(s) still resting (next ready in {soonest:.0f} min)")
+    pending = ready
+    if not pending:
         return 0
     lines = [f"{u}:{have[u]['password']}:{have[u]['cookie']}" for u in pending]
     print(f"submitting bypasscookie for {len(lines)} account(s), region {args.region}")
