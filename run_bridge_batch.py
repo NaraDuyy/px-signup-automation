@@ -78,14 +78,19 @@ def cmd_submit(args):
 
 def import_success(st, user, cookie):
     pwd = accounts_with_cookies().get(user, {}).get("password", "")
-    folder = bridge.resolve_folder("original")
-    status, info = bridge.fs_create({"username": user, "password": pwd,
-                                     "cookie": cookie}, folder)
-    st["accounts"][user].update({"status": "done", "farmsync": status,
-                                 "cookie_saved": True})
+    # ALWAYS record the refreshed cookie first — ZeroFarm imports from this file
     with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
         f.write(f"{user}:{pwd}:{cookie}\n")   # raw cookie, no prefix
-    print(f"  farmsync {status}: {user} {str(info)[:70]}")
+    if os.environ.get("FARMSYNC_SYNC", "0") == "1":
+        folder = bridge.resolve_folder("original")
+        status, info = bridge.fs_create({"username": user, "password": pwd,
+                                         "cookie": cookie}, folder)
+        st["accounts"][user].update({"status": "done", "farmsync": status,
+                                     "cookie_saved": True})
+        print(f"  farmsync {status}: {user} {str(info)[:70]}")
+    else:
+        st["accounts"][user].update({"status": "done", "cookie_saved": True})
+        print(f"  bypass ok: {user} (farmsync skipped)")
 
 
 def cmd_poll(args):
