@@ -57,7 +57,7 @@ def run(args, timeout=3600):
 def zerofarm_import():
     """Push new accounts into the ZeroFarm folder (Adopt Me by default)."""
     try:
-        out = run(["zerofarm_bridge.py", "--import"])
+        out = run(["zerofarm_bridge.py", "--import", "--direct"])
         tail = [l for l in (out or "").splitlines() if l.startswith("done:") or "new of" in l]
         for line in tail[-2:]:
             print("  zerofarm: " + line, flush=True)
@@ -142,32 +142,16 @@ def main():
             mid = count_created()
             got = max(0, mid - before - new)
             new += got
-            out2 = run(["run_bridge_batch.py", "--submit", "--region",
-                        os.environ.get("BYPASS_REGION", "NL")])
-            out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
-            if got:
-                zerofarm_import()
+            zerofarm_import()   # direct import: also retries anything missed
             if got == 0 and batch >= 2:
                 # two empty batches in a row -> something is broken; let the
                 # next tick try with a fresh engine rather than hammering
                 break
         after = count_created()
-        queued = out2.count("queued order")
-        st = {}
-        try:
-            st = json.loads((HERE / "bridge_state.json").read_text())
-        except Exception:
-            pass
-        accounts = st.get("accounts", {})
-        done = sum(1 for a in accounts.values() if a.get("status") == "done")
-        pending = sum(1 for a in accounts.values()
-                      if "queue" in str(a.get("status")))
-        dead = sum(1 for a in accounts.values()
-                   if str(a.get("status")).startswith("dead"))
-        fails = sum(1 for o in (out1, out2, out3) if "Traceback" in o)
-        print(f"cycle done: +{new} account(s) created "
-              f"({after} total) | farmsync done={done} queued={pending} dead={dead}"
+        fails = sum(1 for o in (out1,) if "Traceback" in o)
+        print(f"cycle done: +{new} account(s) created ({after} total) | "
+              f"direct import to ZeroFarm"
               + (f" | {fails} step traceback(s)" if fails else ""))
         if new == 0:
             tail = (out1 or "").strip().splitlines()[-3:]

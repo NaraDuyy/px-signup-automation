@@ -201,6 +201,81 @@ def server_accounts():
     return rows
 
 
+def cmd_revive(folder_name, wait_min=10):
+    """Dead/401 accounts: ask bonevn getcookie for a fresh cookie, then swap them in.
+
+    A 401 means the stored .ROBLOSECURITY was rotated (usually by an earlier
+    bypass login). getcookie logs in with user:pass and returns a live cookie,
+    which we write to bypass_result.txt, then replace the dead account.
+    """
+    import bonevn_to_farmsync as bv
+
+    fid, fname = ensure_folder(folder_name)
+    accts = server_accounts()
+    dead = {u: a for u, a in accts.items() if a.get("status") in ("dead", "error")}
+    if not dead:
+        print("no dead/error accounts to revive")
+        return 0
+
+    creds = {}
+    for line in (HERE / "created.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.strip().split(":", 2)
+        if len(parts) == 3:
+            creds[parts[0]] = parts[1]
+    pairs = [f"{u}:{creds[u]}" for u in dead if u in creds]
+    if not pairs:
+        print("no passwords on file for the dead accounts")
+        return 1
+    print(f"{len(dead)} dead/error | requesting getcookie for {len(pairs)}", flush=True)
+
+    import uuid
+    r = bv.requests.post(f"{bv.BONE}/v1/orders",
+                         headers={**bv.BONE_HDR, "Idempotency-Key": str(uuid.uuid4())},
+                         json={"service": "getcookie", "accounts": pairs}, timeout=60)
+    print(r.status_code, r.text[:160], flush=True)
+    oid = (r.json() or {}).get("order_id")
+    if not oid:
+        return 1
+
+    deadline = time.time() + wait_min * 60
+    items = []
+    while time.time() < deadline:
+        time.sleep(20)
+        j = bv.requests.get(f"{bv.BONE}/v1/orders/{oid}", headers=bv.BONE_HDR,
+                            timeout=30).json()
+        st = (j.get("order") or {}).get("status")
+        print(f"  {oid}: {st}", flush=True)
+        if st in ("completed", "failed"):
+            items = bv.requests.get(f"{bv.BONE}/v1/orders/{oid}/results",
+                                    headers=bv.BONE_HDR, timeout=30).json().get("items", [])
+            break
+
+    fresh, dead_names = {}, []
+    for it in items:
+        user = str(it.get("account", "")).split(":", 1)[0]
+        if it.get("category") == "success":
+            ck = bv.extract_cookie(it.get("results"))
+            if ck:
+                fresh[user] = ck
+    for u in dead:
+        if u in fresh:
+            with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
+                f.write(f"{u}:{creds[u]}:{fresh[u]}" + "\n")
+            dead_names.append((u, dead[u]["id"]))
+    if not dead_names:
+        print("no cookies came back")
+        return 1
+
+    api("POST", "/accounts/delete", json={"ids": [i for _, i in dead_names]})
+    text = "\n".join(f"{u}:{creds[u]}:{fresh[u]}" for u, _ in dead_names)
+    res = api("POST", "/accounts/import", json={"folderId": fid, "text": text})
+    print(f"replaced {len(dead_names)}: {res}")
+    rental = os.environ.get("ZEROFARM_FILL_RENTAL", "").strip()
+    if rental:
+        print("fill:", api("POST", f"/rentals/{rental}/fill", json={"folderId": fid}))
+    return 0
+
+
 def cmd_repair(folder_name):
     """Delete accounts flagged issue/error and re-import them with the fresh cookie."""
     fid, fname = ensure_folder(folder_name)
@@ -229,14 +304,22 @@ def cmd_repair(folder_name):
     return 0
 
 
-def cmd_import(folder_name):
+def cmd_import(folder_name, direct=False, limit=0):
+    """direct=True: import the SIGNUP cookie straight away, skipping both the rest
+    gate and the bypass gate (used to test whether an NL-created cookie survives
+    a direct join without being globalized)."""
     state = load_state()
     fid, fname = ensure_folder(folder_name)
     state["folders"][fname] = fid
     already = server_users()
     all_rows = read_created()
-    fresh = parse_fresh()
-    if fresh:
+    fresh = {} if direct else parse_fresh()
+    if direct:
+        todo = [(u, line) for u, line in all_rows if u not in already]
+        if limit:
+            todo = todo[-limit:]          # newest first: created.txt is append-only
+        print(f"  DIRECT mode: no bypass, no rest — {len(todo)} candidate(s)")
+    elif fresh:
         todo = [(u, line) for u, line in all_rows if u not in already and u in fresh]
         print(f"  (waiting for {len([u for u, _ in all_rows if u not in already]) - len(todo)} "
               f"accounts whose bypass has not finished)")
@@ -245,11 +328,14 @@ def cmd_import(folder_name):
 
     # stage 2 rest: the cookie was globalized a moment ago; give the account
     # another 20-40 min before ZeroFarm's boxes log in and join a game
-    times = load_bypass_times()
+    times = {} if direct else load_bypass_times()
     mat = state.setdefault("maturity", {})
     now = time.time()
     ready, resting = [], 0
     for u, line in todo:
+        if direct:
+            ready.append((u, line))
+            continue
         if u not in mat:
             born = times.get(u)
             mat[u] = (born + random.uniform(REST2_MIN, REST2_MAX)) if born else now
@@ -302,17 +388,25 @@ def main():
     ap.add_argument("--import", dest="do_import", action="store_true", help="import new accounts")
     ap.add_argument("--folder", default=os.environ.get("ZEROFARM_FOLDER", "Adopt Me"))
     ap.add_argument("--fill", metavar="RENTAL_ID", help="fill a rental's free tabs")
+    ap.add_argument("--direct", action="store_true",
+                    help="import the signup cookie immediately (no bypass, no rest)")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="with --direct: only the newest N accounts")
+    ap.add_argument("--revive", action="store_true",
+                    help="dead/401 accounts: get a fresh cookie from bonevn, re-import")
     ap.add_argument("--repair", action="store_true",
                     help="delete issue/error accounts and re-import the fresh cookie")
     args = ap.parse_args()
     if args.list:
         return cmd_list()
     if args.do_import:
-        return cmd_import(args.folder) or 0
+        return cmd_import(args.folder, direct=args.direct, limit=args.limit) or 0
     if args.fill:
         return cmd_fill(args.fill, args.folder) or 0
     if args.repair:
         return cmd_repair(args.folder) or 0
+    if args.revive:
+        return cmd_revive(args.folder) or 0
     ap.print_help()
     return 0
 
