@@ -54,6 +54,17 @@ def run(args, timeout=3600):
         return f"ERROR {type(e).__name__}: {e}"
 
 
+def zerofarm_import():
+    """Push new accounts into the ZeroFarm folder (Adopt Me by default)."""
+    try:
+        out = run(["zerofarm_bridge.py", "--import"])
+        tail = [l for l in (out or "").splitlines() if l.startswith("done:") or "new of" in l]
+        for line in tail[-2:]:
+            print("  zerofarm: " + line, flush=True)
+    except Exception as e:
+        print(f"  zerofarm import failed: {type(e).__name__}", flush=True)
+
+
 def pool_topup():
     """Fresh residential sessions: a new `-session-` is a new exit IP, so the pool
     is regenerated instead of decaying like the DC list."""
@@ -135,6 +146,8 @@ def main():
             out2 = run(["run_bridge_batch.py", "--submit", "--region", "US"])
             out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
+            if got:
+                zerofarm_import()
             mint_screen()
             if got == 0 and batch >= 2:
                 # two empty batches in a row -> something is broken; let the

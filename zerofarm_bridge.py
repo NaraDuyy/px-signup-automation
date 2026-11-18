@@ -117,11 +117,13 @@ def cmd_list():
     print(f"account: {me.get('name', '?')} | {cur} balance {bal/100:.2f}")
     print("folders:")
     for f in folders():
-        print(f"  {f['id']:>10}  {f.get('name'):24} total={f.get('total', '?')} "
-              f"idle={f.get('idle', '?')} running={f.get('running', '?')}")
+        c = f.get("counts") or {}
+        print(f"  {f['id']:>26}  {(f.get('name') or '?'):16} total={c.get('total', 0):<5} "
+              f"idle={c.get('idle', 0):<5} running={c.get('running', 0):<5} "
+              f"issue={c.get('issue', 0)}")
     print("rentals:")
     for r in api("GET", "/rentals").get("rentals", []) or []:
-        print(f"  {r.get('id'):>10}  {r.get('game'):10} tabs={r.get('tabs', '?')} "
+        print(f"  {r.get('id'):>26}  {r.get('game', '?'):10} tabs={r.get('tabs', '?')} "
               f"ends={r.get('endsAt', r.get('periodEnd', '?'))}")
 
 
@@ -148,6 +150,10 @@ def cmd_import(folder_name):
               f"duplicates={res.get('duplicates')} invalid={res.get('invalid')}")
     save_state(state)
     print(f"done: {total}")
+    rental = os.environ.get("ZEROFARM_FILL_RENTAL", "").strip()
+    if rental and total["imported"]:
+        res = api("POST", f"/rentals/{rental}/fill", json={"folderId": fid})
+        print(f"filled rental {rental} from {fname}: {res}")
 
 
 def cmd_fill(rental_id, folder_name):
