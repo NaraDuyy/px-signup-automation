@@ -131,8 +131,13 @@ def hlog(msg):
 class Host:
     def __init__(self):
         self.form = WinForms.Form()
-        self.form.Text = "Roblox Signup (WebView2 host)"
-        self.form.Size = Drawing.Size(1200, 900)
+        self.form.Text = f"Roblox Signup (WebView2 host) :{PORT}"
+        # Tile by port: parallel instances must not overlap, otherwise a click
+        # aimed at one window lands on whichever window is on top.
+        idx = max(0, PORT - 9225)
+        self.form.StartPosition = WinForms.FormStartPosition.Manual
+        self.form.Size = Drawing.Size(620, 460)
+        self.form.Location = Drawing.Point(idx * 640, 40)
         self.wv = WebView2()
         self.wv.Dock = WinForms.DockStyle.Fill
         self.form.Controls.Add(self.wv)

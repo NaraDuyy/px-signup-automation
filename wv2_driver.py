@@ -239,7 +239,7 @@ def main():
     ev(ws, INTERCEPT)
 
     # --- OS input layer
-    if not w32.find_host_window():
+    if not w32.find_host_window(f"Roblox Signup (WebView2 host) :{PORT}"):
         print("HOST WINDOW NOT FOUND")
         return 3
     w32.set_scale(ev(ws, "window.innerWidth"))
