@@ -29,6 +29,56 @@ PY = sys.executable
 TEMP = pathlib.Path(os.environ.get("TEMP") or tempfile.gettempdir())
 
 
+def load_dotenv():
+    """Pick up .env (ZeroFarm key/folder) — the cron host does not export it."""
+    p = HERE / ".env"
+    if not p.exists():
+        return
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, _, v = line.partition("=")
+            os.environ.setdefault(k.strip(), v.strip())
+
+
+_ZF_FOLDER = [None]
+
+
+def zerofarm_import_line(line):
+    """Push ONE freshly created account into ZeroFarm immediately (no rental fill).
+
+    Importing alone only adds it to the folder — it does not touch the running
+    farm, unlike fill which moves accounts onto the rental and restarts a group.
+    """
+    key = os.environ.get("ZEROFARM_API_KEY", "").strip()
+    if not key:
+        return
+    base = os.environ.get("ZEROFARM_BASE_URL", "https://farm.zeropoint.to/api/v1")
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    try:
+        if _ZF_FOLDER[0] is None:
+            want = os.environ.get("ZEROFARM_FOLDER", "Adopt Me").strip().lower()
+            folders = requests.get(base + "/folders", headers=headers, timeout=30).json().get("folders") or []
+            fid = next((f["id"] for f in folders if (f.get("name") or "").strip().lower() == want), None)
+            if not fid:
+                fid = (requests.post(base + "/folders", headers=headers,
+                                     json={"name": os.environ.get("ZEROFARM_FOLDER", "Adopt Me")},
+                                     timeout=30).json() or {}).get("id")
+            _ZF_FOLDER[0] = fid
+        if not _ZF_FOLDER[0]:
+            return
+        r = requests.post(base + "/accounts/import", headers=headers,
+                          json={"folderId": _ZF_FOLDER[0], "text": line}, timeout=30)
+        if r.status_code < 400:
+            j = r.json()
+            print(f"  zerofarm: instant import ok (imported={j.get('imported')} "
+                  f"duplicates={j.get('duplicates')})", flush=True)
+        else:
+            print(f"  zerofarm: instant import -> {r.status_code} {r.text[:80]}", flush=True)
+    except Exception as exc:
+        print(f"  zerofarm: instant import failed ({type(exc).__name__})", flush=True)
+
+
 def clean_env(extra=None):
     """Strip inherited Hermes-venv PYTHONPATH/PYTHONHOME (cffi version clash
     breaks pythonnet inside the WebView2 host)."""
