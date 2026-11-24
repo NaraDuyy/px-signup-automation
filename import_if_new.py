@@ -120,7 +120,11 @@ def main():
             # on a rental, and --fill-idle moves only idle accounts by explicit
             # id, so the running group is not restarted (measured 4 moved ->
             # running 25->28; 162 moved -> running 91->248).
-            if os.environ.get("ZEROFARM_AUTOFILL", "1") != "0":
+            # 2026-11-23 (user OK "yes do it": fewer ZeroFarm account-list reads, the budget goes to imports): default OFF.
+            # This fill-idle re-read the whole account list (~6 calls + insights) after EVERY import and kept the 30/h ceiling
+            # full.  The Eldorado Uploader sender pipeline's FILL step moves idle signups onto the farm every 20 min (with the
+            # native trade config set first).  ZEROFARM_AUTOFILL=1 turns the old behaviour back on.
+            if os.environ.get("ZEROFARM_AUTOFILL", "0") != "0":
                 run(["zerofarm_bridge.py", "--fill-idle", "--folder", "Adopt Me"])
         else:
             # leave the marker untouched so the next tick retries

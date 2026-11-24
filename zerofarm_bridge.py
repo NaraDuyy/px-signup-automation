@@ -226,9 +226,48 @@ def read_created():
     return [(u, line) for u, line in base.items()]
 
 
+USERS_CACHE = HERE / "zf_users_cache.json"
+
+
+def _users_cache_add(users):
+    """Our own imports go into the cached server list at once (no re-read needed to see them)."""
+    try:
+        c = json.loads(USERS_CACHE.read_text(encoding="utf-8"))
+        c["names"] = sorted(set(c.get("names") or []) | set(users))
+        USERS_CACHE.write_text(json.dumps(c), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def server_users():
-    """Every username already on ZeroFarm (so re-imports are safe and self-healing)."""
+    """Every username already on ZeroFarm (so re-imports are safe and self-healing).
+
+    2026-11-23 (user OK): the full /accounts pagination (~5 calls at 476 accounts) ran on EVERY import tick and ate the
+    30-calls/h budget (08:00 hour: 92 of 113 fleet calls were GET /accounts, 2 were imports) -> new accounts waited
+    hours to be imported.  The list is now cached for ZF_USERS_CACHE_S seconds (default 1800) in zf_users_cache.json;
+    our own imports are added to the cache right away.  An account deleted from ZeroFarm is seen at the next refresh.
+    """
+    ttl = int(os.environ.get("ZF_USERS_CACHE_S", "1800") or 0)
+    c = None
+    try:
+        c = json.loads(USERS_CACHE.read_text(encoding="utf-8"))
+    except Exception:
+        c = None
+    if ttl > 0 and c and time.time() - float(c.get("ts") or 0) < ttl:
+        return set(c.get("names") or [])
+    # v2 (2026-11-23 09:30): a refresh is ~5 pages.  With the hour already full, the 5th page was DEFERRED, the whole
+    # read was thrown away and the cache never got written (09:04 on .139: 4 pages 200 + 1 DEFERRED).  Start a full
+    # read only when the hourly budget can finish it (+1 call left for the import); otherwise use the last list.
+    cap = int(os.environ.get("ZF_MAX_PER_HOUR", "0") or 0)
+    pages = max(1, -(-int((c or {}).get("total") or 600) // 100))
+    if cap and cap - _recent() < pages + 1:
+        if c and c.get("names"):
+            print(f"  account list cache is {int((time.time() - float(c.get('ts') or 0)) / 60)} min old; "
+                  f"not enough hourly budget for a {pages}-page refresh -> using it")
+            return set(c.get("names") or [])
+        raise SystemExit(f"GET /accounts -> deferred: a {pages}-page list read does not fit the hourly ceiling {cap} yet")
     names = set()
+    total = 0
     page = 1
     while True:
         d = api("GET", "/accounts", params={"pageSize": 100, "page": page})
@@ -240,6 +279,10 @@ def server_users():
         if not items or page * 100 >= total:
             break
         page += 1
+    try:
+        USERS_CACHE.write_text(json.dumps({"ts": time.time(), "names": sorted(names), "total": total}), encoding="utf-8")
+    except Exception:
+        pass
     return names
 
 
@@ -468,8 +511,14 @@ def cmd_import(folder_name, direct=False, limit=0, no_fill=False):
     gate and the bypass gate (used to test whether an NL-created cookie survives
     a direct join without being globalized)."""
     state = load_state()
-    fid, fname = ensure_folder(folder_name)
-    state["folders"][fname] = fid
+    # v2 (2026-11-23): the folder id is already in the state file -> no GET /folders on every tick (it was ~1 call per
+    # 3-5 min).  Only looked up when the state has no id for this folder name.
+    known = {k.strip().lower(): (k, v) for k, v in (state.get("folders") or {}).items() if v}
+    if folder_name.strip().lower() in known:
+        fname, fid = known[folder_name.strip().lower()]
+    else:
+        fid, fname = ensure_folder(folder_name)
+    state.setdefault("folders", {})[fname] = fid
     already = server_users()
     all_rows = read_created()
     fresh = {} if direct else parse_fresh()
@@ -518,12 +567,19 @@ def cmd_import(folder_name, direct=False, limit=0, no_fill=False):
     total = {"imported": 0, "duplicates": 0, "invalid": 0}
     for i in range(0, len(todo), BATCH):
         chunk = todo[i:i + BATCH]
-        res = api("POST", "/accounts/import",
-                  json={"folderId": fid, "text": "\n".join(line for _, line in chunk)})
+        try:
+            res = api("POST", "/accounts/import",
+                      json={"folderId": fid, "text": "\n".join(line for _, line in chunk)})
+        except SystemExit as e:
+            if any(f" {code} " in str(e) for code in ("400", "404")):
+                state.get("folders", {}).pop(fname, None)     # stale folder id -> looked up again next tick
+                save_state(state)
+            raise
         for k in total:
             total[k] += int(res.get(k, 0) or 0)
         for user, _ in chunk:
             state["imported"][user] = {"folder": fid, "at": int(__import__("time").time())}
+        _users_cache_add([user for user, _ in chunk])
         print(f"  chunk {i//BATCH + 1}: imported={res.get('imported')} "
               f"duplicates={res.get('duplicates')} invalid={res.get('invalid')}")
     save_state(state)

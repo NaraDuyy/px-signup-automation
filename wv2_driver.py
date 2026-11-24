@@ -156,8 +156,9 @@ def main():
         t0 = time.time()
         for _ in range(3):
             try:
-                out = solve_px("halva", URL, PROXY, os.environ["PX_SOLVER_KEY"],
-                               "PXbf8PROpW")
+                out = solve_px(
+                    os.environ.get("PX_SOLVER_PROVIDER", "halva,solvehub"),
+                    URL, PROXY, "", "PXbf8PROpW")
                 break
             except Exception as e:
                 print(f"  mint attempt failed ({type(e).__name__}), retrying ...")
@@ -319,14 +320,93 @@ def main():
         _r.shuffle(core)
         return "".join(core)
 
-    user = os.environ.get("SIGNUP_USER") or (
-        _r.choice(ADJ) + _r.choice(NOUN) + str(_r.randint(100, 9999)))
-    pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
     MONTHS = ["January", "February", "March", "April", "May", "June", "July",
               "August", "September", "October", "November", "December"]
     b_month = os.environ.get("SIGNUP_MONTH") or _r.choice(MONTHS)
     b_day = os.environ.get("SIGNUP_DAY") or f"{_r.randint(1, 28):02d}"
     b_year = os.environ.get("SIGNUP_YEAR") or str(_r.randint(1990, 2005))
+
+    # --- name pre-check: ask Roblox's own validator BEFORE typing, so a window
+    # is not spent on a name that is already taken or not allowed. Only for
+    # generated names (SIGNUP_USER bypasses it). Fails OPEN, always.
+    def _name_ok(nm):
+        """(ok, why). Any error/timeout/non-200/odd body -> accept and go on.
+        A network exception (SSLError, ConnectionError, Timeout...) is retried ONCE after a
+        short pause; an HTTP status is never retried."""
+        try:
+            import datetime as _dt
+            bd = _dt.datetime.strptime(
+                f"{b_month} {b_day} {b_year}", "%B %d %Y").strftime(
+                    "%Y-%m-%dT00:00:00.000Z")
+        except Exception as exc:
+            return True, type(exc).__name__
+        why = "error"
+        for _try in range(2):
+            try:
+                _sess = requests.Session()
+                _sess.trust_env = False          # ignore any phantom system proxy
+                r = _sess.get("https://auth.roblox.com/v1/usernames/validate",
+                              params={"Username": nm, "Birthday": bd,
+                                      "Context": "Signup"}, timeout=6)
+                if r.status_code != 200:
+                    return True, f"http {r.status_code}"
+                code = r.json().get("code")
+                if not isinstance(code, int):
+                    return True, "no code"
+                return code == 0, f"code {code}"
+            except Exception as exc:
+                why = type(exc).__name__
+                if _try == 0:
+                    time.sleep(1.0)
+        return True, why
+
+    # --- name formula: Adjective + Noun + 6 random digits, skipping what Roblox's own validator
+    # (GET /v1/usernames/validate) rejects. Measured 2026-11-21 with 200-500 names per formula:
+    # the old 3-4 digit suffix was already TAKEN for ~10% of names; 6 digits: 0 of 500 taken.
+    # Random letters were flagged "not appropriate" far more often (5-12%), so digits only.
+    # The validator rejects 30 of the 900 pairs on their own (22 are "<Adjective>Heron") and the
+    # digit runs below. <= 20 characters always (longest pair 14 + 6 digits), letters+digits only.
+    _BAD_PAIRS = frozenset((
+        "AmberHawk", "BoldHeron", "BraveHeron", "BrightHeron", "CalmHeron",
+        "CleverHeron", "CosmicHawk", "CrimsonHeron", "FierceHawk", "FierceHeron",
+        "FrozenGecko", "FrozenHeron", "GentleHawk", "GentleHeron", "GoldenHeron",
+        "HappyHeron", "JollyHeron", "LuckyHeron", "NeonHeron", "NimbleHeron",
+        "NimbleShark", "RapidHeron", "RapidOrca", "ShadowHeron", "StormyHeron",
+        "TurboHeron", "TurboOtter", "VelvetHeron", "WildHeron", "ZestyHeron",
+    ))
+    _BAD_DIGITS = ("69", "420", "666", "911", "187", "1488", "0764", "14835")
+
+    def _gen_name():
+        while True:
+            a, n = _r.choice(ADJ), _r.choice(NOUN)
+            if a + n in _BAD_PAIRS:
+                continue
+            d = str(_r.randint(100000, 999999))
+            if any(b in d for b in _BAD_DIGITS):
+                continue
+            return a + n + d
+
+    user = os.environ.get("SIGNUP_USER") or ""
+    if not user:
+        user = _gen_name()
+        _codes, _skip = [], None
+        for _ in range(8):
+            _ok, _why = _name_ok(user)
+            if _ok:
+                if _why != "code 0":
+                    _skip = _why
+                break
+            _codes.append(_why.replace("code ", ""))
+            user = _gen_name()
+        if _codes:
+            print(f"name pre-check: replaced {len(_codes)} name(s) "
+                  f"(codes {', '.join(_codes)})")
+        elif _skip:
+            print(f"name pre-check: skipped ({_skip})")
+        else:
+            print("name pre-check: replaced 0 name(s) (valid first try)")
+
+    pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
     b_gender = os.environ.get("SIGNUP_GENDER") or _r.choice(["Male", "Female"])
     print(f"identity: {user} / pwd {len(pwd)} chars / "
           f"{b_month} {b_day} {b_year} / {b_gender}")
@@ -350,6 +430,56 @@ def main():
                     print(f"    cookie landed at t+{(i+1)*2}s")
                 return rob
         return None
+
+    def refusal_kind():
+        """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
+        try:
+          return ev(ws, """(function(){
+          var t = ((document.body && document.body.innerText) || '').toLowerCase();
+          if (t.indexOf('unknown error occurred') >= 0) return 'unknown_error';
+          if (t.indexOf('start puzzle') >= 0
+              || t.indexOf('solve this challenge') >= 0) return 'puzzle';
+          var v = Array.from(document.querySelectorAll('iframe')).filter(function(f){
+            var r = f.getBoundingClientRect();
+            if (r.width <= 10 || r.height <= 10) return false;
+            var st = getComputedStyle(f);
+            return !(st.display === 'none' || st.visibility === 'hidden');
+          }).map(function(f){ return (f.src || '') + ' ' + (f.title || ''); })
+            .join(' ').toLowerCase();
+          if (/arkose|captcha|funcaptcha/.test(v)) return 'puzzle';
+          return '';
+        })()""") or ""
+        except Exception:
+            # a protocol error while the page navigates (e.g. after a successful
+            # signup) must not kill the attempt: treat it as "no refusal seen"
+            return ""
+
+    def _hung():
+        """Read-only: the form is still up but no visible submit button is enabled
+        (greyed out, or replaced by a spinner) = Roblox never answered the click."""
+        try:
+            return bool(ev(ws, """(function(){
+              if (!document.getElementById('signup-username')) return false;
+              var b = Array.from(document.querySelectorAll('button')).filter(function(x){
+                return x.offsetParent !== null
+                    && /sign\\s*up|continue|add password|create|next|submit/i.test(x.innerText || '');
+              });
+              return !b.some(function(x){ return !x.disabled; });
+            })()"""))
+        except Exception:
+            return False
+
+    def wait_cookie_checked(secs, t0):
+        """Cookie the moment it lands; or (None, kind) if Roblox refuses us."""
+        for _ in range(max(1, secs // 2)):
+            time.sleep(2)
+            rob = cookie_now()
+            if rob:
+                return rob, ""
+            _k = refusal_kind()
+            if _k:
+                return None, _k
+        return None, ""
 
     def save_account(rob):
         print("\n.ROBLOSECURITY PRESENT -- ACCOUNT CREATED")
@@ -554,10 +684,19 @@ def main():
         else:
             ok = os_click_btn("sign\\s*up")
         print(f"Sign Up -> OS click: {ok}")
-        rob = wait_cookie(30, quiet=False)
+        _t_click = time.time()
+        rob, _ref = wait_cookie_checked(30, _t_click)
         if rob:
             save_account(rob)
             return 0
+        if _ref:
+            print(f"refusal screen detected: {_ref} at "
+                  f"+{time.time() - _t_click:.0f}s; ending attempt")
+            return 1
+        if _hung():
+            print(f"no answer +{time.time() - _t_click:.0f}s after the click "
+                  "(form up, submit button greyed out or spinning); ending attempt")
+            return 1
         # the "try again" pattern: form still alive -> re-click, re-check
         for retry in range(3):
             alive = ev(ws, "!!document.getElementById('signup-username')")
@@ -683,10 +822,19 @@ def main():
                 else:
                     ok2 = os_click_btn("\\bcontinue\\b")
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
-                rob = wait_cookie(30, quiet=False)
+                _t_click = time.time()
+                rob, _ref = wait_cookie_checked(30, _t_click)
                 if rob:
                     save_account(rob)
                     return 0
+                if _ref:
+                    print(f"refusal screen detected: {_ref} at "
+                          f"+{time.time() - _t_click:.0f}s; ending attempt")
+                    return 1
+                if _hung():
+                    print(f"no answer +{time.time() - _t_click:.0f}s after the click "
+                          "(form up, submit button greyed out or spinning); ending attempt")
+                    return 1
                 # the "try again" pattern
                 for retry in range(3):
                     alive = ev(ws, "!!document.getElementById('signup-username')")
