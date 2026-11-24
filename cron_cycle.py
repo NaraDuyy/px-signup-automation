@@ -19,8 +19,13 @@ HERE = pathlib.Path(__file__).parent
 PY = sys.executable
 LOCK = HERE / "cycle.lock"
 SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
-BATCH = 6                  # accounts per batch (>= instances so every worker is busy)
-BUDGET_MIN = 25            # keep under the 30m tick so the lock never skips
+BATCH = 3                  # = instances: 3 accounts per batch
+# Continuous operation: the cycle no longer stops early to dodge the next tick.
+# px-cycle now fires every 5 min purely as a SUPERVISOR — the pid lock makes a
+# second start exit immediately, so a finished/crashed cycle is restarted
+# within minutes while a running one is never doubled up. One batch used to eat
+# the whole 25-min budget, leaving the host idle ~10 min per tick.
+BUDGET_MIN = int(os.environ.get("CYCLE_BUDGET_MIN", "240"))
 
 
 def pid_alive(pid):
@@ -57,12 +62,31 @@ def run(args, timeout=3600):
 def zerofarm_import():
     """Push new accounts into the ZeroFarm folder (Adopt Me by default)."""
     try:
-        out = run(["zerofarm_bridge.py", "--import", "--direct"])
+        out = run(["import_if_new.py", "--import-if-new"])  # change-gated: 0 API calls when nothing new
         tail = [l for l in (out or "").splitlines() if l.startswith("done:") or "new of" in l]
         for line in tail[-2:]:
             print("  zerofarm: " + line, flush=True)
     except Exception as e:
         print(f"  zerofarm import failed: {type(e).__name__}", flush=True)
+
+
+def ensure_pool(min_lines=6, want=12, max_new=12):
+    """A batch needs ~4 exits per account attempt; with 3 workers the 20-min
+    keeper timer alone starves the cycle (measured: 1-5 exits -> 1 worker,
+    +3 accounts in 20 min). Top up on demand instead of waiting for the timer.
+    """
+    try:
+        pool = HERE / "proxy.txt"
+        n = len([l for l in pool.read_text(encoding="utf-8").splitlines() if l.strip()]) if pool.exists() else 0
+        if n >= min_lines:
+            return n
+        print(f"  pool low ({n} exits) -> keeper top-up", flush=True)
+        out = run(["proxy_keeper.py", "--want", str(want), "--max-new", str(max_new), "--ttl", "120", "--budget-s", "300"])
+        tail = [l for l in (out or "").splitlines() if "stock now" in l]
+        print("  pool: " + (tail[-1].strip() if tail else "topup: no summary"), flush=True)
+    except Exception as e:
+        print(f"  pool topup failed: {type(e).__name__}", flush=True)
+    return 0
 
 
 def pool_topup():
@@ -129,6 +153,14 @@ def main():
         # the pool is owned by proxy_keeper.py (a separate scheduled task): it keeps
         # a standing stock of mintable exits and publishes proxy.txt/proxy_good.txt.
         # Topping up here as well would overwrite that stock mid-cycle.
+        # orphan sweep: a killed cycle can leave Edge running with no host, and
+        # those orphans block the next host from booting cleanly
+        try:
+            subprocess.run(["cmd", "/c", "taskkill /F /IM msedgewebview2.exe"],
+                           capture_output=True, timeout=60)
+        except Exception:
+            pass
+        ensure_pool()
         before = count_created()
         new = 0
         batch = 0
@@ -137,11 +169,20 @@ def main():
         # continuous: batches back-to-back until the time budget runs out
         while (time.time() - started) < BUDGET_MIN * 60 and not (HERE / "STOP").exists():
             batch += 1
-            out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "4",
+            out1 = run(["run_signup_batch.py", "--count", str(BATCH), "--attempts", "2",
                         "--instances", os.environ.get("INSTANCES", "3")])
             mid = count_created()
             got = max(0, mid - before - new)
             new += got
+            # NL globalize: a cookie created outside NL is dead when the farm
+            # joins from NL, so the account must log in once from NL first.
+            # Enable with BYPASS_ENABLE=1, disable for region-matched direct.
+            if os.environ.get("BYPASS_ENABLE", "1") != "0":
+                out2 = run(["run_bridge_batch.py", "--submit", "--region",
+                            os.environ.get("BYPASS_REGION", "NL")])
+                out3 = run(["run_bridge_batch.py", "--poll", "--fallback-getcookie"])
+            else:
+                out2 = out3 = ""
             print(f"  batch {batch}: +{got} (cycle {new})", flush=True)
             zerofarm_import()   # direct import: also retries anything missed
             if got == 0 and batch >= 2:

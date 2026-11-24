@@ -47,7 +47,11 @@ def accounts_with_cookies():
     return out
 
 
-REST_MIN, REST_MAX = 20 * 60, 40 * 60      # fresh account must rest 20-40 min
+REST_MIN, REST_MAX = 0, 0      # no rest: create -> globalize -> push immediately
+# The user asked to drop the hold entirely ("doesnt need to rest, skip the rest
+# process now"). It was added to avoid the classic new-account+instant-join
+# trigger, but with the globalize step in front of BOTH destinations the hold is
+# no longer wanted. Re-enable with REST_MIN/REST_MAX in seconds if needed.
 
 
 def created_times():
@@ -176,10 +180,21 @@ def cmd_poll(args):
                     st["accounts"][user].update({"status": "dead",
                                                  "result": it.get("result_type")})
                     print(f"  dead (bypass): {user} ({it.get('result_type')})")
+                    # standing rule: banned_faceid -> block + delete wherever it lives
+                    if it.get("result_type") == "banned_faceid":
+                        try:
+                            import faceid_guard
+                            msg = faceid_guard.handle(user, it.get("result_type"), bridge)
+                            if msg:
+                                print("  " + msg)
+                        except Exception as e:
+                            print(f"  faceid_guard failed: {type(e).__name__}")
         save_state(st)
 
     # fallback: mint fresh cookies for bypass-dead accounts via getcookie
-    if args.fallback_getcookie:
+    # OFF by default — bonevn getcookie is 150₫ per account; the user asked for
+    # it to stay disabled. BONEVN_GETCOOKIE=1 re-enables it.
+    if args.fallback_getcookie and os.environ.get("BONEVN_GETCOOKIE", "0") == "1":
         dead = [u for u, a in st["accounts"].items()
                 if a.get("status") == "dead" and not a.get("getcookie_tried")]
         if dead:

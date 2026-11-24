@@ -20,6 +20,7 @@ Usage:
 import argparse
 import json
 import os
+import pathlib
 import sys
 import time
 from urllib.parse import urlsplit
@@ -72,6 +73,15 @@ def parse_proxy(proxy):
 
 def _post(url, payload, headers=None, timeout=60) -> tuple[int, dict]:
     r = requests.post(url, json=payload, headers=headers or {}, timeout=timeout)
+    try:
+        data = r.json()
+    except Exception:
+        return r.status_code, {"raw": r.text[:400]}
+    return r.status_code, (data if isinstance(data, dict) else {"raw": data})
+
+
+def _get(url, headers=None, timeout=60) -> tuple[int, dict]:
+    r = requests.get(url, headers=headers or {}, timeout=timeout)
     try:
         data = r.json()
     except Exception:
@@ -141,7 +151,7 @@ def solve_capzy(url, proxy, api_key, px_app_id, user_agent="", uuid="", pxhd="",
     raise TimeoutError("capzy: no solution within timeout")
 
 
-def solve_solvehub(url, proxy, api_key, px_app_id, user_agent="", timeout=120):
+def solve_solvehub(url, proxy, api_key, px_app_id, user_agent="", timeout=240):
     p = parse_proxy(proxy)
     if not p:
         raise ValueError("solvehub requires a proxy (PX tokens are IP-bound)")
@@ -158,8 +168,9 @@ def solve_solvehub(url, proxy, api_key, px_app_id, user_agent="", timeout=120):
     if user_agent:
         task["useragent"] = user_agent
 
-    headers = {"Authorization": f"Bearer {api_key}"}
-    status, data = _post("https://tiam.codes/v1/tasks",
+    headers = {"Authorization": f"Bearer {api_key}",
+               "Idempotency-Key": __import__("uuid").uuid4().hex}
+    status, data = _post("https://www.tiam.codes/v1/tasks",
                          {"type": "perimeterx", "task": task}, headers=headers)
     if status >= 400 or data.get("error"):
         raise RuntimeError(f"solvehub create: HTTP {status} {str(data)[:200]}")
@@ -167,16 +178,18 @@ def solve_solvehub(url, proxy, api_key, px_app_id, user_agent="", timeout=120):
     if not task_id:
         raise RuntimeError(f"solvehub: no task id in {str(data)[:200]}")
 
-    deadline = time.time() + timeout
+    deadline = time.time() + max(timeout, 240)
     while time.time() < deadline:
         time.sleep(2)
-        _, res = _post(f"https://tiam.codes/v1/tasks/{task_id}", {}, headers=headers)
+        _, res = _get(f"https://www.tiam.codes/v1/tasks/{task_id}", headers=headers)
         state = (res.get("status") or "").lower()
-        if state in ("ready", "solved", "success"):
+        if state in ("completed", "ready", "solved", "success"):
             sol = res.get("solution") or res.get("result") or {}
-            return _norm(sol.get("cookies") or sol, sol.get("userAgent", ""), sol.get("token", ""))
-        if state in ("failed", "error"):
-            raise RuntimeError(f"solvehub failed: {str(res)[:200]}")
+            return _norm(sol.get("cookies") or {},
+                         sol.get("useragent") or sol.get("userAgent") or "",
+                         sol.get("value") or sol.get("token") or "")
+        if state in ("failed", "cancelled", "error"):
+            raise RuntimeError(f"solvehub {state}: {str(res)[:200]}")
     raise TimeoutError("solvehub: no solution within timeout")
 
 
@@ -239,19 +252,66 @@ PROVIDERS = {
 }
 
 
+def _env_file():
+    """Keys may live in .env next to the scripts; read it lazily, once."""
+    global _ENV_CACHE
+    try:
+        return _ENV_CACHE
+    except NameError:
+        pass
+    d = {}
+    try:
+        for line in (pathlib.Path(__file__).parent / ".env").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                d[k.strip()] = v.strip()
+    except Exception:
+        pass
+    _ENV_CACHE = d
+    return d
+
+
+def key_for(provider, api_key=""):
+    """Per-vendor key: halva -> PX_SOLVER_KEY, solvehub -> SOLVEHUB_KEY, capzy -> CAPZY_KEY."""
+    if api_key:
+        return api_key
+    names = {"halva": ("PX_SOLVER_KEY", "HALVA_KEY"),
+             "solvehub": ("SOLVEHUB_KEY", "PX_SOLVEHUB_KEY"),
+             "capzy": ("CAPZY_KEY", "PX_CAPZY_KEY")}.get(provider, ("PX_SOLVER_KEY",))
+    envfile = _env_file()
+    for n in names:
+        v = os.environ.get(n) or envfile.get(n)
+        if v:
+            return v
+    return ""
+
+
 def solve_px(provider, url=DEFAULT_URL, proxy="", api_key="", px_app_id=DEFAULT_PX_APP_ID,
              user_agent="", uuid="", pxhd="", hold=False, country="", timeout=120):
     """Solve a PerimeterX challenge and return {'cookies':..., 'user_agent':..., 'token':...}."""
-    key = api_key or os.environ.get("PX_SOLVER_KEY", "")
-    if not key:
-        raise ValueError("no API key: put PX_SOLVER_KEY in px.env, pass --key or api_key")
-    if provider == "halva":
-        return solve_halva(url, proxy, key, px_app_id, user_agent, pxhd, hold, country, timeout)
-    fn = PROVIDERS.get(provider)
-    if not fn:
-        raise ValueError(f"unknown provider {provider!r}; choose from {sorted(PROVIDERS)}")
-    return fn(url, proxy, key, px_app_id, user_agent, timeout) if provider == "solvehub" \
-        else fn(url, proxy, key, px_app_id, user_agent, uuid, pxhd, timeout)
+    names = [p.strip() for p in str(provider).split(",") if p.strip()]
+    if not names:
+        raise ValueError("no provider given")
+    errors = []
+    for name in names:
+        key = key_for(name, api_key)
+        if not key:
+            errors.append(f"{name}: no API key")
+            continue
+        try:
+            if name == "halva":
+                return solve_halva(url, proxy, key, px_app_id, user_agent, pxhd,
+                                   hold, country, timeout)
+            fn = PROVIDERS.get(name)
+            if not fn:
+                raise ValueError(f"unknown provider {name!r}; choose from {sorted(PROVIDERS)}")
+            return (fn(url, proxy, key, px_app_id, user_agent, timeout)
+                    if name == "solvehub"
+                    else fn(url, proxy, key, px_app_id, user_agent, uuid, pxhd, timeout))
+        except Exception as exc:
+            errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:70]}")
+    raise RuntimeError("all providers failed -> " + " | ".join(errors))
 
 
 def main():

@@ -1,0 +1,281 @@
+diff --git a/run_signup_batch.py b/run_signup_batch.py
+--- a/run_signup_batch.py
++++ b/run_signup_batch.py
+@@ -14,6 +14,7 @@ import os
+ import json
+ import pathlib
+ import re
++import shutil
+ import subprocess
+ import sys
+ import tempfile
+@@ -111,9 +112,46 @@ def kill_worker(host, profile):
+                 proc.kill()
+             except Exception:
+                 pass
++    try:
++        shutil.rmtree(profile, ignore_errors=True)   # a profile is single-use
++    except Exception:
++        pass
+     time.sleep(1)
+ 
+ 
++def port_listener(port):
++    """PID listening on the port, "unknown" if psutil cannot look, else None."""
++    import psutil
++    try:
++        for c in psutil.net_connections(kind="tcp"):
++            if c.laddr and c.laddr.port == port and c.status == psutil.CONN_LISTEN:
++                return c.pid
++    except Exception:
++        return "unknown"
++    return None
++
++
++def _kill_tree(pid):
++    import psutil
++    try:
++        p = psutil.Process(pid)
++        for ch in p.children(recursive=True):
++            try:
++                ch.kill()
++            except Exception:
++                pass
++        p.kill()
++    except Exception:
++        pass
++
++
++def temp_free_gb():
++    try:
++        return round(shutil.disk_usage(TEMP).free / 2 ** 30, 1)
++    except Exception:
++        return None
++
++
+ def cdp_alive(port=9225):
+     try:
+         return requests.get(f"http://127.0.0.1:{port}/json/version",
+@@ -137,9 +175,32 @@ def created_lines():
+ 
+ def one_account(proxy_cfg, tag, slot=None):
+     """Boot a host on the slot's port and drive one account on it."""
+-    slot = slot or {"port": 9225, "profile": TEMP / f"wv2_sig_{tag}"}
+-    port, profile = slot["port"], slot["profile"]
++    slot = slot or {"port": 9225}
++    port = slot["port"]
++    # ONE profile per ATTEMPT: a reused folder still holds the previous
++    # account's .ROBLOSECURITY and the driver would save that stale cookie
++    # under the new username.
++    profile = TEMP / f"wv2_{tag}_{port}"
++    if profile.exists():
++        shutil.rmtree(profile, ignore_errors=True)
+     profile.mkdir(parents=True, exist_ok=True)
++    # the port must be OURS. Ownership is decided by the PID that LISTENs on
++    # it, not by the URL answering: a surviving host from an earlier batch
++    # would answer /json/version and the driver would attach to it.
++    _lp = port_listener(port)
++    if _lp == "unknown":
++        print(f"  WARNING: cannot verify the listener on {port} (access denied);"
++              " continuing")
++    elif _lp:
++        print(f"  port {port} held by pid {_lp}; killing that process tree")
++        _kill_tree(_lp)
++        for _ in range(15):
++            time.sleep(1)
++            if port_listener(port) in (None, "unknown"):
++                break
++        else:
++            print(f"  port {port} never freed; skipping this attempt")
++            return None
+     proxy_url = proxy_config.url(proxy_cfg)
+     host_log = HERE / f"sig_{tag}_p{port}_host.log"
+     drv_log = HERE / f"sig_{tag}_p{port}_driver.log"
+@@ -158,6 +219,19 @@ def one_account(proxy_cfg, tag, slot=None):
+         print(f"  host did not boot on port {port}")
+         kill_worker(host, profile)
+         return None
++    # after boot: the listener must be our host or one of its children
++    _lp = port_listener(port)
++    if _lp not in (None, "unknown"):
++        _owned = {host.pid}
++        try:
++            import psutil
++            _owned |= {c.pid for c in psutil.Process(host.pid).children(recursive=True)}
++        except Exception:
++            pass
++        if _lp not in _owned:
++            print(f"  port {port} answered by pid {_lp}, not our host {host.pid}; aborting")
++            kill_worker(host, profile)
++            return None
+     with open(drv_log, "w") as fh:
+         subprocess.run([PY, "-u", "wv2_driver.py"], cwd=str(HERE),
+                        stdout=fh, stderr=subprocess.STDOUT, timeout=1500,
+@@ -225,6 +299,17 @@ def main():
+     from concurrent.futures import ThreadPoolExecutor
+     from queue import Queue
+ 
++    # a profile is single-use; sweep anything a killed run left behind
++    _swept = 0
++    for _d in TEMP.glob("wv2_*"):
++        try:
++            if time.time() - _d.stat().st_mtime > 1800:
++                shutil.rmtree(_d, ignore_errors=True)
++                _swept += 1
++        except Exception:
++            pass
++    print(f"TEMP free before: {temp_free_gb()} GB (swept {_swept} stale profiles)")
++
+     n_inst = max(1, args.instances)
+     slots = [{"port": 9225 + i,
+               "profile": TEMP / f"wv2_w{i}_{int(time.time())}"} for i in range(n_inst)]
+@@ -266,6 +351,7 @@ def main():
+             user = line.split(":", 1)[0]
+             made.append(user)
+             print(f"  created: {user}")
++    print(f"TEMP free after: {temp_free_gb()} GB")
+     print(f"\n=== SIGNUP SUMMARY: {len(made)}/{args.count} created ===")
+     for u in made:
+         print(" ", u)
+diff --git a/wv2_driver.py b/wv2_driver.py
+--- a/wv2_driver.py
++++ b/wv2_driver.py
+@@ -172,6 +172,23 @@ def main():
+     ws = websocket.create_connection(page["webSocketDebuggerUrl"])
+     print(f"attached: {page['title']}")
+ 
++    # a reused browser profile can still hold a PREVIOUS account's cookie:
++    # drop it before typing and never accept it as this account's result
++    _START_COOKIE = {"v": None}
++    try:
++        _jar = rpc(ws, "Network.getCookies",
++                   {"urls": ["https://www.roblox.com/"]}).get("cookies", [])
++        for _ck in _jar:
++            if _ck.get("name") == ".ROBLOSECURITY":
++                _START_COOKIE["v"] = _ck.get("value")
++                rpc(ws, "Network.deleteCookies",
++                    {"name": ".ROBLOSECURITY",
++                     "domain": _ck.get("domain") or ".roblox.com",
++                     "path": _ck.get("path") or "/"})
++                print("stale .ROBLOSECURITY in the profile; deleted before typing")
++    except Exception as _e:
++        print(f"cookie-jar check skipped: {type(_e).__name__}")
++
+     # --- network layer (CDP): Chrome UA to render the form, cookies, intercept
+     rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
+     rpc(ws, "Network.setExtraHTTPHeaders",
+@@ -352,6 +369,9 @@ def main():
+         return None
+ 
+     def save_account(rob):
++        if rob and _START_COOKIE["v"] and rob == _START_COOKIE["v"]:
++            print("refusing the pre-existing cookie (not created by this attempt)")
++            return
+         print("\n.ROBLOSECURITY PRESENT -- ACCOUNT CREATED")
+         open("rob_cookie.txt", "w").write(rob)
+         with open("created.txt", "a", encoding="utf-8") as f:
+@@ -554,29 +574,14 @@ def main():
+         else:
+             ok = os_click_btn("sign\\s*up")
+         print(f"Sign Up -> OS click: {ok}")
++        # FIRST CLICK ONLY: free the keyboard/mouse at once so the other windows
++        # of this host can start their own first click; the cookie poll is CDP-only
++        w32.release_input_lock()
++        print("input lock released after the first click")
+         rob = wait_cookie(30, quiet=False)
+         if rob:
+             save_account(rob)
+             return 0
+-        # the "try again" pattern: form still alive -> re-click, re-check
+-        for retry in range(3):
+-            alive = ev(ws, "!!document.getElementById('signup-username')")
+-            if not alive:
+-                rob = wait_cookie(10)
+-                if rob:
+-                    save_account(rob)
+-                    return 0
+-                print("form gone after submit; checking one more time done")
+-                break
+-            print(f"form alive; retry #{retry+1} after PX re-score")
+-            w32.focus()
+-            time.sleep(random.uniform(12, 18))
+-            w32.pause("medium")
+-            os_click_btn(submit_re := "sign\\s*up")
+-            rob = wait_cookie(30, quiet=False)
+-            if rob:
+-                save_account(rob)
+-                return 0
+         print("no account captured in this window")
+         return 1
+     else:
+@@ -683,28 +688,13 @@ def main():
+                 else:
+                     ok2 = os_click_btn("\\bcontinue\\b")
+                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
++                # FIRST CLICK ONLY (see the classic branch)
++                w32.release_input_lock()
++                print("input lock released after the first click")
+                 rob = wait_cookie(30, quiet=False)
+                 if rob:
+                     save_account(rob)
+                     return 0
+-                # the "try again" pattern
+-                for retry in range(3):
+-                    alive = ev(ws, "!!document.getElementById('signup-username')")
+-                    if not alive:
+-                        rob = wait_cookie(10)
+-                        if rob:
+-                            save_account(rob)
+-                            return 0
+-                        break
+-                    print(f"form alive; retry #{retry+1} after PX re-score")
+-                    w32.focus()
+-                    time.sleep(random.uniform(12, 18))
+-                    w32.pause("medium")
+-                    os_click_btn("\\bcontinue\\b")
+-                    rob = wait_cookie(30, quiet=False)
+-                    if rob:
+-                        save_account(rob)
+-                        return 0
+                 print("no account captured in this window")
+                 return 1
+             if pw > 0 and final_fired:
+diff --git a/webview2_host.py b/webview2_host.py
+--- a/webview2_host.py
++++ b/webview2_host.py
+@@ -48,6 +48,7 @@ from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
+                                          CoreWebView2Cookie)
+ 
+ PORT = int(os.environ.get("WV2_PORT", "9225"))
++T0 = time.time()
+ USER_DATA = os.environ.get("WV2_PROFILE",
+                             os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or _HERE, "wv2_profile"))
+ URL = "https://www.roblox.com/createaccount"
+@@ -194,8 +195,14 @@ class Host:
+ 
+                 def on_nav(sender, e):
+                     hlog(f"nav event -> {e.Uri[:110]}")
++
++                def on_done(sender, e):
++                    # load-time measurement for the canary (host log)
++                    hlog(f"nav completed at +{time.time()-T0:.1f}s: {e.Uri[:90]}")
++
+                 wv.NavigationStarting += on_nav
+                 wv.NavigationCompleted += on_nav
++                wv.NavigationCompleted += on_done
+                 wv.Navigate(URL)
+                 hlog(f"boot done; Navigate({URL[:60]}) called")
+             except Exception as e:
+diff --git a/cron_cycle.py b/cron_cycle.py
+--- a/cron_cycle.py
++++ b/cron_cycle.py
+@@ -19,7 +19,8 @@ HERE = pathlib.Path(__file__).parent
+ PY = sys.executable
+ LOCK = HERE / "cycle.lock"
+ SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
+-BATCH = 3                  # = instances: 3 accounts per batch
++BATCH = 9                  # 3 per slot, chained: a window takes its next
++                           # account the moment it is free (no batch barrier)
+ # Continuous operation: the cycle no longer stops early to dodge the next tick.
+ # px-cycle now fires every 5 min purely as a SUPERVISOR — the pid lock makes a
+ # second start exit immediately, so a finished/crashed cycle is restarted

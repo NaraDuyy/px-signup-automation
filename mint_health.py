@@ -33,8 +33,9 @@ def mintable(cfg):
     t0 = time.time()
     try:
         out = px_solver.solve_px(
-            "halva", "https://www.roblox.com/createaccount",
-            proxy_config.url(cfg), os.environ["PX_SOLVER_KEY"], "PXbf8PROpW")
+            os.environ.get("PX_SOLVER_PROVIDER", "halva,solvehub"),
+            "https://www.roblox.com/createaccount",
+            proxy_config.url(cfg), "", "PXbf8PROpW")
         cookies = sorted((out.get("cookies") or {}))
         return cfg, "_px3" in cookies, f"{time.time()-t0:.1f}s", cookies
     except Exception as exc:

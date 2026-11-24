@@ -53,9 +53,57 @@ def key():
     return k
 
 
+def _meter(method, path, code):
+    """Append one line per ZeroFarm call so the real rate is measurable.
+
+    Estimating from the schedule was wrong before (the 5-min sweep did a full
+    /accounts pagination on every tick). zf_calls.jsonl answers "how many
+    requests per hour" with counts, not arithmetic.
+    """
+    try:
+        with open(HERE / "zf_calls.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "m": method,
+                                 "p": path.split("?")[0], "c": code}) + "\n")
+    except Exception:
+        pass
+
+
+def _recent(window=3600):
+    """Requests actually sent in the window (deferrals don't count)."""
+    p = HERE / "zf_calls.jsonl"
+    if not p.exists():
+        return 0
+    now, n = time.time(), 0
+    try:
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if d.get("c") == "DEFERRED":
+                continue
+            if now - float(d.get("ts") or 0) <= window:
+                n += 1
+    except Exception:
+        return 0
+    return n
+
+
 def api(method, path, **kwargs):
+    # Hard hourly ceiling. 11 hosts x 30 = 330/h, inside the 300-350 ask.
+    # Over budget the call is skipped (not sent) and the caller retries on its
+    # next tick — import_if_new already treats that as "pending".
+    cap = int(os.environ.get("ZF_MAX_PER_HOUR", "0") or 0)
+    if cap and _recent() >= cap:
+        _meter(method, path, "DEFERRED")
+        raise SystemExit(f"{method} {path} -> deferred: hourly ceiling {cap} reached")
     headers = {"Authorization": f"Bearer {key()}", "Content-Type": "application/json"}
-    r = requests.request(method, BASE + path, headers=headers, timeout=60, **kwargs)
+    try:
+        r = requests.request(method, BASE + path, headers=headers, timeout=60, **kwargs)
+    except Exception:
+        _meter(method, path, "NETERR")
+        raise
+    _meter(method, path, r.status_code)
     if r.status_code >= 400:
         try:
             detail = r.json().get("error", {})
@@ -107,6 +155,74 @@ def read_created():
     if fresh:
         print(f"using post-bypass cookies for {len(set(base) & set(fresh))} accounts")
     base.update({u: line for u, line in fresh.items() if u in base})
+    # With the bypass enabled, ONLY globalized accounts may be imported: a
+    # signup cookie imported before its bypass settles is dead on arrival (the
+    # farm logs in from NL and the account was created elsewhere).
+    if os.environ.get("ZEROFARM_REQUIRE_BYPASS") == "1":
+        before_b = len(base)
+        base = {u: line for u, line in base.items() if u in fresh}
+        if before_b != len(base):
+            print(f"waiting on bypass for {before_b - len(base)} account(s)")
+    # Accounts parked in the Farmsync receiver folder must NOT also go to
+    # ZeroFarm — farmsync_refill.py records them in farmsync_hold.txt.
+    hold = HERE / "farmsync_hold.txt"
+    if hold.exists():
+        parked = {l.strip() for l in hold.read_text(encoding="utf-8").splitlines() if l.strip()}
+        if parked:
+            before = len(base)
+            base = {u: line for u, line in base.items() if u not in parked}
+            if before != len(base):
+                print(f"skipping {before - len(base)} account(s) parked in farmsync")
+    # Bypass-era accounts face-lock at ~80% on join; never import them.
+    skip = HERE / "zerofarm_skip.txt"
+    if skip.exists():
+        banned = {l.strip() for l in skip.read_text(encoding="utf-8").splitlines() if l.strip()}
+        if banned:
+            before = len(base)
+            base = {u: line for u, line in base.items() if u not in banned}
+            if before != len(base):
+                print(f"skipping {before - len(base)} bypass-era account(s)")
+    # Any account that lives in FarmSync must never be imported here: two farms
+    # logging in at once gets the session kicked ("same account launched
+    # experience from different device") and the sender never stays in game.
+    fs_all = HERE / "farmsync_all.txt"
+    if fs_all.exists():
+        theirs = {l.strip() for l in fs_all.read_text(encoding="utf-8").splitlines() if l.strip()}
+        if theirs:
+            before = len(base)
+            base = {u: line for u, line in base.items() if u not in theirs}
+            if before != len(base):
+                print(f"skipping {before - len(base)} account(s) already in farmsync")
+    # LIVE FarmSync membership (not a cache). The sender adds an account to
+    # FarmSync BEFORE deleting it from ZeroFarm, so this closes the re-add race:
+    # by the time the panel copy disappears, the FarmSync copy already exists.
+    if os.environ.get("ZEROFARM_LIVE_GUARD", "1") == "1":
+        try:
+            import bonevn_to_farmsync as bv
+            d = bv.requests.get(f"{bv.FS}/api/self/accounts", headers=bv.FS_HDR, timeout=40).json()
+            rows = d if isinstance(d, list) else (d.get("accounts") or d.get("data") or [])
+            live = {a.get("username") for a in rows if a.get("username")}
+            if live:
+                before_live = len(base)
+                base = {u: line for u, line in base.items() if u not in live}
+                if before_live != len(base):
+                    print(f"skipping {before_live - len(base)} account(s) live in farmsync")
+        except Exception as e:
+            # fail CLOSED: if membership cannot be checked, import nothing this tick
+            print(f"live farmsync check failed ({type(e).__name__}) — importing nothing")
+            return []
+
+    # Freshest ex-sender list, pushed to every host each minute.
+    for fname in ("never_import_live.txt", "farmsync_all.txt"):
+        p = HERE / fname
+        if not p.exists():
+            continue
+        names = {l.strip() for l in p.read_text(encoding="utf-8").splitlines() if l.strip()}
+        if names:
+            before_n = len(base)
+            base = {u: line for u, line in base.items() if u not in names}
+            if before_n != len(base):
+                print(f"skipping {before_n - len(base)} account(s) from {fname}")
     return [(u, line) for u, line in base.items()]
 
 
@@ -234,18 +350,28 @@ def cmd_fill_idle(folder_name, rental_id=None):
     return 0
 
 
-def cmd_revive(folder_name, wait_min=10):
+def cmd_revive(folder_name, wait_min=10, limit=0):
     """Dead/401 accounts: ask bonevn getcookie for a fresh cookie, then swap them in.
 
     A 401 means the stored .ROBLOSECURITY was rotated (usually by an earlier
     bypass login). getcookie logs in with user:pass and returns a live cookie,
     which we write to bypass_result.txt, then replace the dead account.
+
+    OFF BY DEFAULT: bonevn getcookie is 150₫ per account and the user asked for
+    it to stay disabled. Set BONEVN_GETCOOKIE=1 to re-enable.
     """
+    if os.environ.get("BONEVN_GETCOOKIE", "0") != "1":
+        print("revive disabled (BONEVN_GETCOOKIE=0): skipping bonevn getcookie", flush=True)
+        return 0
     import bonevn_to_farmsync as bv
 
     fid, fname = ensure_folder(folder_name)
     accts = server_accounts()
     dead = {u: a for u, a in accts.items() if a.get("status") in ("dead", "error")}
+    if limit and len(dead) > limit:
+        for _u in sorted(dead)[limit:]:
+            dead.pop(_u, None)
+        print(f"capping this revive at {limit} account(s)", flush=True)
     if not dead:
         print("no dead/error accounts to revive")
         return 0
@@ -429,6 +555,8 @@ def main():
                     help="with --direct: only the newest N accounts")
     ap.add_argument("--fill-idle", action="store_true",
                     help="move idle book accounts onto the rental so they start farming")
+    ap.add_argument("--revive-limit", type=int, default=0,
+                    help="max accounts per revive run (cost control)")
     ap.add_argument("--revive", action="store_true",
                     help="dead/401 accounts: get a fresh cookie from bonevn, re-import")
     ap.add_argument("--repair", action="store_true",
@@ -444,7 +572,7 @@ def main():
     if args.repair:
         return cmd_repair(args.folder) or 0
     if args.revive:
-        return cmd_revive(args.folder) or 0
+        return cmd_revive(args.folder, limit=args.revive_limit) or 0
     if args.fill_idle:
         return cmd_fill_idle(args.folder, args.fill) or 0
     ap.print_help()

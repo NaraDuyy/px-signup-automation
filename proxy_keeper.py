@@ -59,13 +59,14 @@ def mint(line):
         return line, False, "unparsed"
     t0 = time.time()
     try:
-        out = px_solver.solve_px("halva", "https://www.roblox.com/createaccount",
-                                 proxy_config.url(cfg), os.environ["PX_SOLVER_KEY"],
-                                 "PXbf8PROpW")
+        out = px_solver.solve_px(
+            os.environ.get("PX_SOLVER_PROVIDER", "halva,solvehub"),
+            "https://www.roblox.com/createaccount",
+            proxy_config.url(cfg), "", "PXbf8PROpW")
         ok = "_px3" in (out.get("cookies") or {})
         return line, ok, f"{time.time()-t0:.1f}s"
     except Exception as exc:
-        return line, False, str(exc)[:60]
+        return line, False, str(exc)[:230]
 
 
 def creds():
@@ -86,7 +87,9 @@ def main():
     ap.add_argument("--ttl", type=int, default=int(os.environ.get("POOL_TTL_MIN", "30")) * 60)
     ap.add_argument("--countries", default=os.environ.get("NETTIFY_COUNTRIES",
                                                          "ES,US,DE,FR,BE,PL"))
-    ap.add_argument("--max-new", type=int, default=24, help="new sessions to mint per run")
+    ap.add_argument("--max-new", type=int, default=24, help="candidates per round (rounds repeat until --want)")
+    ap.add_argument("--budget-s", type=int, default=240,
+                    help="stop minting after this many seconds (keep under the keeper interval)")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
 
@@ -108,19 +111,32 @@ def main():
         info = creds()
         countries = [c.strip().upper() for c in args.countries.split(",") if c.strip()]
         import random
-        shortfall = args.want - len(kept)
-        batch = min(args.max_new, max(shortfall * 3, 6))
-        lines = [nt.make_line(info["user"], info["pw"], "eu", "http",
-                              random.choice(countries), 240) for _ in range(batch)]
-        alive = [r for r in nt.run(lines, False, args.workers) if r["ok"]]
-        print(f"  new sessions: {len(alive)}/{batch} alive, minting ...", flush=True)
-        with ThreadPoolExecutor(max_workers=args.workers) as ex:
-            for line, ok, detail in ex.map(mint, [r["line"] for r in alive]):
-                if ok and len(kept) < args.want:
-                    kept.append(line)
-                    print(f"  MINT  {line.split('@')[-1]:20} {detail}", flush=True)
-                elif not ok:
-                    print(f"  fail  {line.split('@')[-1]:20} {detail}", flush=True)
+        # Mint until the TARGET is reached, not until N candidates were tried:
+        # ~30% of candidates are accepted, so a fixed --max-new of 12 leaves ~4
+        # usable and the pool starves (measured: batches returning +0 on 2-5
+        # exits). Bounded by --budget-s so a run still fits its interval.
+        deadline = time.time() + args.budget_s
+        rounds = 0
+        while len(kept) < args.want and time.time() < deadline:
+            rounds += 1
+            shortfall = args.want - len(kept)
+            batch = min(args.max_new, max(shortfall * 3, 6))
+            lines = [nt.make_line(info["user"], info["pw"], "eu", "http",
+                                  random.choice(countries), 240) for _ in range(batch)]
+            alive = [r for r in nt.run(lines, False, args.workers) if r["ok"]]
+            print(f"  round {rounds}: {len(alive)}/{batch} alive, minting "
+                  f"(need {shortfall}) ...", flush=True)
+            if not alive:
+                time.sleep(2)
+                continue
+            with ThreadPoolExecutor(max_workers=args.workers) as ex:
+                for line, ok, detail in ex.map(mint, [r["line"] for r in alive]):
+                    if ok and len(kept) < args.want:
+                        kept.append(line)
+                        print(f"  MINT  {line.split('@')[-1]:20} {detail}", flush=True)
+                    elif not ok:
+                        print(f"  fail  {line.split('@')[-1]:20} {detail}", flush=True)
+        print(f"  minted until target: {len(kept)}/{args.want} in {rounds} round(s)", flush=True)
 
     now = int(time.time())
     READY.write_text("".join(f"{now}\t{line}\n" for line in kept), encoding="utf-8")

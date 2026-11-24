@@ -1,0 +1,82 @@
+diff --git a/wv2_driver.py b/wv2_driver.py
+--- a/wv2_driver.py
++++ b/wv2_driver.py
+@@ -554,29 +554,14 @@ def main():
+         else:
+             ok = os_click_btn("sign\\s*up")
+         print(f"Sign Up -> OS click: {ok}")
++        # FIRST CLICK ONLY: free the keyboard/mouse at once so the other windows
++        # of this host can start their own first click; the cookie poll is CDP-only
++        w32.release_input_lock()
++        print("input lock released after the first click")
+         rob = wait_cookie(30, quiet=False)
+         if rob:
+             save_account(rob)
+             return 0
+-        # the "try again" pattern: form still alive -> re-click, re-check
+-        for retry in range(3):
+-            alive = ev(ws, "!!document.getElementById('signup-username')")
+-            if not alive:
+-                rob = wait_cookie(10)
+-                if rob:
+-                    save_account(rob)
+-                    return 0
+-                print("form gone after submit; checking one more time done")
+-                break
+-            print(f"form alive; retry #{retry+1} after PX re-score")
+-            w32.focus()
+-            time.sleep(random.uniform(12, 18))
+-            w32.pause("medium")
+-            os_click_btn(submit_re := "sign\\s*up")
+-            rob = wait_cookie(30, quiet=False)
+-            if rob:
+-                save_account(rob)
+-                return 0
+         print("no account captured in this window")
+         return 1
+     else:
+@@ -683,28 +668,13 @@ def main():
+                 else:
+                     ok2 = os_click_btn("\\bcontinue\\b")
+                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
++                # FIRST CLICK ONLY (see the classic branch)
++                w32.release_input_lock()
++                print("input lock released after the first click")
+                 rob = wait_cookie(30, quiet=False)
+                 if rob:
+                     save_account(rob)
+                     return 0
+-                # the "try again" pattern
+-                for retry in range(3):
+-                    alive = ev(ws, "!!document.getElementById('signup-username')")
+-                    if not alive:
+-                        rob = wait_cookie(10)
+-                        if rob:
+-                            save_account(rob)
+-                            return 0
+-                        break
+-                    print(f"form alive; retry #{retry+1} after PX re-score")
+-                    w32.focus()
+-                    time.sleep(random.uniform(12, 18))
+-                    w32.pause("medium")
+-                    os_click_btn("\\bcontinue\\b")
+-                    rob = wait_cookie(30, quiet=False)
+-                    if rob:
+-                        save_account(rob)
+-                        return 0
+                 print("no account captured in this window")
+                 return 1
+             if pw > 0 and final_fired:
+diff --git a/cron_cycle.py b/cron_cycle.py
+--- a/cron_cycle.py
++++ b/cron_cycle.py
+@@ -19,7 +19,8 @@ HERE = pathlib.Path(__file__).parent
+ PY = sys.executable
+ LOCK = HERE / "cycle.lock"
+ SIGNUPS_PER_CYCLE = 6      # fallback when the loop stops early
+-BATCH = 3                  # = instances: 3 accounts per batch
++BATCH = 9                  # 3 per slot, chained: a window takes its next
++                           # account the moment it is free (no batch barrier)
+ # Continuous operation: the cycle no longer stops early to dodge the next tick.
+ # px-cycle now fires every 5 min purely as a SUPERVISOR — the pid lock makes a
+ # second start exit immediately, so a finished/crashed cycle is restarted

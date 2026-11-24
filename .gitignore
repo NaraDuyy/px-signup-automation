@@ -75,3 +75,19 @@ proxy_dc_burned.txt
 mint_probe*.py
 netify_probe.py
 zerofarm_key.txt
+
+# credential-bearing exports (proxy user:pass lines)
+nettify_*.csv
+nettify_*.txt
+
+# live farm state (contains cookies / usernames)
+zerofarm_state.json
+zf_usernames_cache.json
+zf_calls.jsonl
+zerofarm_rate.jsonl
+farmsync_all.txt
+farmsync_block.txt
+farmsync_keep.json
+zerofarm_skip.txt
+*.bak_*
+

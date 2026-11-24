@@ -90,6 +90,12 @@ def zerofarm_accounts():
         if page * 100 >= (d.get("total") or 0) or not d.get("accounts"):
             break
         page += 1
+    # Cache the username list so other builders (build_stocker_file.py) can tell
+    # which accounts are on ZeroFarm WITHOUT making their own /accounts calls.
+    try:
+        (PROJ / "zf_usernames_cache.json").write_text(json.dumps(sorted(out)), encoding="utf-8")
+    except Exception:
+        pass
     return out
 
 

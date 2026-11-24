@@ -1,0 +1,67 @@
+diff --git a/wv2_driver.py b/wv2_driver.py
+--- a/wv2_driver.py
++++ b/wv2_driver.py
+@@ -319,14 +319,60 @@ def main():
+         _r.shuffle(core)
+         return "".join(core)
+ 
+-    user = os.environ.get("SIGNUP_USER") or (
+-        _r.choice(ADJ) + _r.choice(NOUN) + str(_r.randint(100, 9999)))
+-    pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
+     MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+               "August", "September", "October", "November", "December"]
+     b_month = os.environ.get("SIGNUP_MONTH") or _r.choice(MONTHS)
+     b_day = os.environ.get("SIGNUP_DAY") or f"{_r.randint(1, 28):02d}"
+     b_year = os.environ.get("SIGNUP_YEAR") or str(_r.randint(1990, 2005))
++
++    # --- name pre-check: ask Roblox's own validator BEFORE typing, so a window
++    # is not spent on a name that is already taken or not allowed. Only for
++    # generated names (SIGNUP_USER bypasses it). Fails OPEN, always.
++    def _name_ok(nm):
++        """(ok, why). Any error/timeout/non-200/odd body -> accept and go on."""
++        try:
++            import datetime as _dt
++            bd = _dt.datetime.strptime(
++                f"{b_month} {b_day} {b_year}", "%B %d %Y").strftime(
++                    "%Y-%m-%dT00:00:00.000Z")
++            _sess = requests.Session()
++            _sess.trust_env = False          # ignore any phantom system proxy
++            r = _sess.get("https://auth.roblox.com/v1/usernames/validate",
++                          params={"Username": nm, "Birthday": bd,
++                                  "Context": "Signup"}, timeout=6)
++            if r.status_code != 200:
++                return True, f"http {r.status_code}"
++            code = r.json().get("code")
++            if not isinstance(code, int):
++                return True, "no code"
++            return code == 0, f"code {code}"
++        except Exception as exc:
++            return True, type(exc).__name__
++
++    def _gen_name():
++        return _r.choice(ADJ) + _r.choice(NOUN) + str(_r.randint(100, 9999))
++
++    user = os.environ.get("SIGNUP_USER") or ""
++    if not user:
++        user = _gen_name()
++        _codes, _skip = [], None
++        for _ in range(8):
++            _ok, _why = _name_ok(user)
++            if _ok:
++                if _why != "code 0":
++                    _skip = _why
++                break
++            _codes.append(_why.replace("code ", ""))
++            user = _gen_name()
++        if _codes:
++            print(f"name pre-check: replaced {len(_codes)} name(s) "
++                  f"(codes {', '.join(_codes)})")
++        elif _skip:
++            print(f"name pre-check: skipped ({_skip})")
++        else:
++            print("name pre-check: replaced 0 name(s) (valid first try)")
++
++    pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
+     b_gender = os.environ.get("SIGNUP_GENDER") or _r.choice(["Male", "Female"])
+     print(f"identity: {user} / pwd {len(pwd)} chars / "
+           f"{b_month} {b_day} {b_year} / {b_gender}")

@@ -1,0 +1,80 @@
+diff --git a/run_bridge_batch.py b/run_bridge_batch.py
+--- a/run_bridge_batch.py
++++ b/run_bridge_batch.py
+@@ -166,7 +166,45 @@ def cmd_poll(args):
+                 ck = bridge.extract_cookie(it.get("results"))
+                 if ck:
+                     if o.get("service") == "getcookie":
+-                        import_success(st, user, ck)
++                        # A getcookie cookie is not region-matched, so it does
++                        # NOT go to the farm directly: globalize it again (NL)
++                        # and import only if that second bypass succeeds.
++                        have = accounts_with_cookies()
++                        pwd = (have.get(user) or {}).get("password") or ""
++                        region = os.environ.get("BYPASS_REGION", "NL")
++                        if not pwd:
++                            st["accounts"][user].update(
++                                {"status": "dead_final", "result": "no_password"})
++                            print(f"  no password for {user}; cannot globalize")
++                        else:
++                            r2 = bridge.requests.post(
++                                f"{bridge.BONE}/v1/orders",
++                                headers={**bridge.BONE_HDR,
++                                         "Idempotency-Key": str(uuid.uuid4())},
++                                json={"service": "bypasscookie",
++                                      "accounts": [f"{user}:{pwd}:{ck}"],
++                                      "options": {"region": region}},
++                                timeout=60)
++                            oid2 = None
++                            try:
++                                oid2 = r2.json().get("order_id")
++                            except Exception:
++                                pass
++                            if oid2:
++                                st["orders"].append(
++                                    {"order_id": oid2, "service": "bypasscookie",
++                                     "users": [user], "region": region,
++                                     "round": 2,
++                                     "submitted": time.strftime("%Y-%m-%dT%H:%M:%S"),
++                                     "status": "pending"})
++                                st["accounts"][user].update(
++                                    {"status": "queued_bypass2",
++                                     "cookie2": ck, "order_id2": oid2})
++                                print(f"  revived {user}: queued second globalize {oid2}")
++                            else:
++                                st["accounts"][user].update(
++                                    {"status": "dead_final",
++                                     "result": "bypass2_submit_failed"})
+                     else:
+                         st["accounts"][user].update({"status": "bypassed",
+                                                      "cookie": ck})
+@@ -176,6 +214,18 @@ def cmd_poll(args):
+                     st["accounts"][user].update({"status": "dead_final",
+                                                  "result": it.get("result_type")})
+                     print(f"  dead (getcookie): {user}")
++                elif o.get("round") == 2:
++                    st["accounts"][user].update({"status": "dead_final",
++                                                 "result": it.get("result_type")})
++                    print(f"  dead (bypass round 2): {user} ({it.get('result_type')})")
++                    if it.get("result_type") == "banned_faceid":
++                        try:
++                            import faceid_guard
++                            msg = faceid_guard.handle(user, it.get("result_type"), bridge)
++                            if msg:
++                                print("  " + msg)
++                        except Exception as e:
++                            print(f"  faceid_guard failed: {type(e).__name__}")
+                 else:
+                     st["accounts"][user].update({"status": "dead",
+                                                  "result": it.get("result_type")})
+@@ -196,7 +246,9 @@ def cmd_poll(args):
+     # it to stay disabled. BONEVN_GETCOOKIE=1 re-enables it.
+     if args.fallback_getcookie and os.environ.get("BONEVN_GETCOOKIE", "0") == "1":
+         dead = [u for u, a in st["accounts"].items()
+-                if a.get("status") == "dead" and not a.get("getcookie_tried")]
++                if a.get("status") == "dead"
++                and not a.get("getcookie_tried")
++                and a.get("result") != "banned_faceid"]
+         if dead:
+             have = accounts_with_cookies()
+             pairs = [f"{u}:{have[u]['password']}" for u in dead if u in have]

@@ -1,0 +1,66 @@
+diff --git a/wv2_driver.py b/wv2_driver.py
+--- a/wv2_driver.py
++++ b/wv2_driver.py
+@@ -351,6 +351,32 @@ def main():
+                 return rob
+         return None
+ 
++    def refusal_kind():
++        """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
++        return ev(ws, """(function(){
++          var t = ((document.body && document.body.innerText) || '').toLowerCase();
++          if (t.indexOf('unknown error occurred') >= 0) return 'unknown_error';
++          if (t.indexOf('start puzzle') >= 0 || t.indexOf('solve this challenge') >= 0
++              || t.indexOf('verification') >= 0) return 'puzzle';
++          var f = Array.from(document.querySelectorAll('iframe'))
++                   .map(function(x){ return (x.src || '') + ' ' + (x.title || ''); })
++                   .join(' ').toLowerCase();
++          if (/arkose|captcha|funcaptcha/.test(f)) return 'puzzle';
++          return '';
++        })()""") or ""
++
++    def wait_cookie_checked(secs):
++        """Cookie the moment it lands; or (None, kind) if Roblox refuses us."""
++        for _ in range(max(1, secs // 2)):
++            time.sleep(2)
++            rob = cookie_now()
++            if rob:
++                return rob, ""
++            _k = refusal_kind()
++            if _k:
++                return None, _k
++        return None, ""
++
+     def save_account(rob):
+         print("\n.ROBLOSECURITY PRESENT -- ACCOUNT CREATED")
+         open("rob_cookie.txt", "w").write(rob)
+@@ -554,10 +580,13 @@ def main():
+         else:
+             ok = os_click_btn("sign\\s*up")
+         print(f"Sign Up -> OS click: {ok}")
+-        rob = wait_cookie(30, quiet=False)
++        rob, _ref = wait_cookie_checked(30)
+         if rob:
+             save_account(rob)
+             return 0
++        if _ref:
++            print(f"refusal screen detected: {_ref}; ending attempt")
++            return 1
+         # the "try again" pattern: form still alive -> re-click, re-check
+         for retry in range(3):
+             alive = ev(ws, "!!document.getElementById('signup-username')")
+@@ -683,10 +712,13 @@ def main():
+                 else:
+                     ok2 = os_click_btn("\\bcontinue\\b")
+                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
+-                rob = wait_cookie(30, quiet=False)
++                rob, _ref = wait_cookie_checked(30)
+                 if rob:
+                     save_account(rob)
+                     return 0
++                if _ref:
++                    print(f"refusal screen detected: {_ref}; ending attempt")
++                    return 1
+                 # the "try again" pattern
+                 for retry in range(3):
+                     alive = ev(ws, "!!document.getElementById('signup-username')")
