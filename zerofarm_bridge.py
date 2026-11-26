@@ -223,6 +223,25 @@ def read_created():
             base = {u: line for u, line in base.items() if u not in names}
             if before_n != len(base):
                 print(f"skipping {before_n - len(base)} account(s) from {fname}")
+    # Join gate: an account may only enter ZeroFarm after the local client has
+    # actually joined with it (Captcha V2 handled).  Without this, accounts that
+    # never clear the challenge land on the panel as "Captcha V2 (403)" and burn
+    # the rental.  join_pass.txt is produced by join_verify.py on the host PC and
+    # pushed to every signup host.
+    if os.environ.get("ZEROFARM_REQUIRE_JOIN", "0") == "1":
+        jp = HERE / "join_pass.txt"
+        passed = set()
+        if jp.exists():
+            passed = {l.split(":", 1)[0].strip()
+                      for l in jp.read_text(encoding="utf-8", errors="replace").splitlines()
+                      if l.strip()}
+        before_j = len(base)
+        base = {u: line for u, line in base.items() if u in passed}
+        if before_j != len(base):
+            print(f"join gate: {before_j - len(base)} account(s) waiting for a join pass")
+        elif not passed:
+            print("join gate: no join_pass.txt yet — importing nothing")
+            return []
     return [(u, line) for u, line in base.items()]
 
 
@@ -317,6 +336,16 @@ def cmd_list():
 
 
 REST2_MIN, REST2_MAX = 20 * 60, 40 * 60    # post-bypass hold before the import
+# 2026-11-25: measured on 117 farm accounts -- every account younger than ~3 h
+# was "Join failed: Captcha V2 (403)", and every running account was >44 h old.
+# IMPORT_AGE_MIN_H / IMPORT_AGE_MAX_H let the import hold accounts for hours
+# instead of minutes (the same gate, just a longer target).
+if os.environ.get("IMPORT_AGE_MIN_H"):
+    REST2_MIN = float(os.environ["IMPORT_AGE_MIN_H"]) * 3600
+if os.environ.get("IMPORT_AGE_MAX_H"):
+    REST2_MAX = float(os.environ["IMPORT_AGE_MAX_H"]) * 3600
+if REST2_MAX < REST2_MIN:
+    REST2_MAX = REST2_MIN
 
 
 def load_bypass_times():

@@ -94,7 +94,12 @@ def main():
             marker["revive_ts"] = time.time()
             save_marker(marker)
 
-    sig = fingerprint()
+    if "--import-if-new" in argv:
+        # Free replacement for bonevn bypasscookie: 3 API calls per new account
+        # through a BR exit. Results land in bypass_result.txt, which
+        # zerofarm_bridge.read_created() already prefers over the signup cookie.
+        run(["globalize.py", "--limit", os.environ.get("GLOBALIZE_LIMIT", "30")])
+
     sig = fingerprint()
     changed = marker.get("sig") != sig or marker.get("pending")
 
@@ -111,7 +116,11 @@ def main():
             run(["farmsync_refill.py", "--cap",
                  os.environ.get("FARMSYNC_REFILL_CAP", "100")])
         print("accounts changed -> importing", flush=True)
-        rc, out = run(["zerofarm_bridge.py", "--import", "--direct", "--no-fill"])
+        # Rest-gated import (NOT --direct): the accounts were just created and
+        # globalized; joining within seconds of creation is what triggers
+        # "Join failed: Captcha V2 (403)". The gate waits REST2_MIN..REST2_MAX
+        # (20-40 min) using bypass_at.jsonl, which globalize.py writes.
+        rc, out = run(["zerofarm_bridge.py", "--import", "--no-fill"])
         blocked = ("403" in out and "blocked" in out) or "rate_limited" in out
         if rc == 0 and not blocked:
             marker["sig"] = sig
