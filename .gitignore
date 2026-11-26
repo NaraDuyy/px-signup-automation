@@ -91,3 +91,32 @@ farmsync_keep.json
 zerofarm_skip.txt
 *.bak_*
 
+
+# datacenter/proxy credentials + account data (never commit)
+vaultproxies_key.txt
+vp_plan.json
+bypass_result.txt
+bypass_at.jsonl
+globalize_fail.jsonl
+cdp_live.jsonl
+cdp_attempts.jsonl
+*.jsonl
+px_solution.json
+zerofarm_state.json
+join_pass.txt
+join_fail.txt
+pending.txt
+accounts*.txt
+acct*.txt
+names*.txt
+n20.txt
+zerofarm_skip.txt
+never_import_live.txt
+farmsync_*.txt
+dead_cookie*.txt
+sample12.txt
+s30.txt
+*_drv.log
+*_host.log
+*_cookies*.txt
+*_acc*.txt

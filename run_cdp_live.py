@@ -1,0 +1,370 @@
+"""Self-healing pure-CDP fleet: every window is an independent worker.
+
+No batch barrier and no global kill.  Each slot loops forever:
+  start its own WebView2 host (own profile/port/proxy/seed) -> run the driver
+  -> if the browser or the attempt dies, kill ONLY that slot's processes
+  -> pick a new fingerprint + new exit and restart immediately.
+
+That means a crashed window #5 costs only window #5 a few seconds; windows
+#1-#4 and #6 are untouched.
+
+    python run_cdp_live.py --windows 6
+"""
+import argparse
+import itertools
+import json
+import math
+import os
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+PY = sys.executable
+TEMP = pathlib.Path(os.environ.get("TEMP", "."))
+OUT = HERE / "cdp_live.jsonl"
+
+LOCK = threading.Lock()
+STOP = threading.Event()
+_proxy_i = itertools.count()
+STATS = {"attempts": 0, "created": 0, "cdp_dead": 0, "host_gone": 0,
+         "mint": 0, "refusal": 0, "no_answer": 0, "other": 0}
+
+
+def proxies():
+    p = HERE / "proxy.txt"
+    rows = [l.strip() for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()] if p.exists() else []
+    if os.environ.get("PREFER_BR") == "1":        # legacy: pin the pool to BR
+        br = [r for r in rows if re.search(r"country-BR-", r)]
+        return br or rows
+    return rows
+
+
+# --- exit-IP lease pool: a line is handed to exactly one live attempt ---------
+_LANE = threading.Lock()
+_FREE = []
+_LEASED_LINES = set()
+_FAILS = {}      # line -> consecutive connection failures
+_BAD = {}        # line -> evicted_at (probation, retried after 30 min)
+_BAD_TTL = 1800
+
+
+def _sync_pool():
+    """Keep the free list in step with proxy.txt: never re-add an evicted line,
+    never duplicate a line that is currently leased."""
+    rows = [r for r in proxies() if r not in _BAD]
+    with _LANE:
+        free_now = set(_FREE)
+        if free_now | _LEASED_LINES != set(rows):
+            keep = [r for r in rows if r not in _LEASED_LINES]
+            _FREE[:] = keep
+            random.shuffle(_FREE)
+
+
+_LEASED = [0]
+
+
+def acquire_line():
+    _sync_pool()
+    while not STOP.is_set():
+        with _LANE:
+            if _FREE:
+                line = _FREE.pop()
+                bad_at = _BAD.get(line)
+                if bad_at and (time.time() - bad_at) < _BAD_TTL:
+                    continue
+                if bad_at:
+                    _BAD.pop(line, None)   # probation served, give it another go
+                _LEASED_LINES.add(line)
+                return line
+        time.sleep(0.25)
+    return None
+
+
+def release_line(line, failed=False):
+    """Return a line to the pool, or evict it after repeated dead-exit errors.
+
+    A dead session otherwise stays in the pool forever and keeps costing
+    attempts; three consecutive connection failures retires it.
+    """
+    if not line:
+        return
+    with _LANE:
+        _LEASED_LINES.discard(line)
+        if failed:
+            _FAILS[line] = _FAILS.get(line, 0) + 1
+            if _FAILS[line] >= 3:
+                _BAD[line] = time.time()
+                _FAILS.pop(line, None)
+                print(f"  pool: evicted a dead exit ({len(_BAD)} retired, "
+                      f"{len(_FREE)} left)", flush=True)
+                return
+        else:
+            _FAILS.pop(line, None)
+        if line not in _FREE and line not in _BAD:
+            _FREE.append(line)
+
+
+
+def cpu_load():
+    """Busiest socket, 0-100. Two-socket guests starve on the hot one, so max."""
+    try:
+        out = subprocess.run(["wmic", "cpu", "get", "LoadPercentage", "/format:list"],
+                             capture_output=True, text=True, timeout=12).stdout
+        vals = [int(x.split("=")[1]) for x in out.splitlines() if x.startswith("LoadPercentage=")]
+        return max(vals) if vals else 0
+    except Exception:
+        return 0
+
+
+def wait_for_headroom(limit=None):
+    """Do not launch a new host into a saturated CPU: at 90%+ a WebView2 host
+    takes minutes to boot (measured 270s, often never), which is what produced
+    the cdp_dead/host_gone columns."""
+    limit = limit or int(os.environ.get("CPU_LAUNCH_LIMIT", "85"))
+    while not STOP.is_set():
+        if cpu_load() < limit:
+            return
+        time.sleep(5)
+
+
+def cdp_alive(port):
+    import requests
+    try:
+        return requests.get(f"http://127.0.0.1:{port}/json/list", timeout=2).status_code == 200
+    except Exception:
+        return False
+
+
+def clean_env(extra):
+    drop = {k for k in os.environ if k.startswith(("WV2_", "STEALTH_", "CLICKD_"))}
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    env.update(extra)
+    env["PYTHONNET_RUNTIME"] = "netfx"
+    return env
+
+
+def kill_slot(host_proc, profile):
+    """Reap only this slot: its host process and WebView2 procs using its profile."""
+    try:
+        if host_proc is not None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(host_proc.pid)],
+                           capture_output=True, timeout=30)
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
+             + str(profile).replace("'", "") + "*' } | "
+             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+            capture_output=True, timeout=45)
+    except Exception:
+        pass
+
+
+def classify(text):
+    if "ACCOUNT CREATED" in text:
+        return "created"
+    if "mint check: giving up" in text:
+        return "px_reject"
+    if ("ERR_PROXY_CONNECTION_FAILED" in text or "ERR_TUNNEL_CONNECTION_FAILED" in text
+            or "ProxyError" in text or "ERR_PROXY_AUTH" in text):
+        return "proxy_dead"
+    if "mint failed after retries" in text:
+        return "mint"
+    if "CDP DEAD" in text:
+        return "cdp_dead"
+    if "refusal screen detected: puzzle" in text:
+        return "refusal"
+    if "refusal screen detected: unknown_error" in text:
+        return "refusal"
+    if "no answer" in text:
+        return "no_answer"
+    if "ConnectionError" in text or "10061" in text or "Max retries exceeded" in text:
+        return "host_gone"
+    if "host did not boot" in text:
+        return "host_gone"
+    return "other"
+
+
+def run_attempt(slot, proxy, seed):
+    port = 9240 + slot
+    tag = f"wv2_live{slot}_{int(time.time() * 1000) % 10 ** 8}"
+    profile = TEMP / tag
+    profile.mkdir(parents=True, exist_ok=True)
+    drv_log = HERE / f"live_{slot}_drv.log"
+    m_reg = re.search(r"country-([A-Z]{2})-", proxy) or re.search(r"-geo-([a-z]{2})-", proxy)
+    reg = m_reg.group(1).upper() if m_reg else "??"
+    m_ses = re.search(r"session-([a-z0-9]+)", proxy) or re.search(r"-sess-([a-z0-9]+)", proxy)
+    sess = m_ses.group(1) if m_ses else "?"
+    t0 = time.time()
+
+    host = subprocess.Popen(
+        [PY, "-u", "webview2_host.py"], cwd=str(HERE),
+        env=clean_env({"WV2_PROFILE": str(profile), "WV2_PORT": str(port),
+                       "WV2_PROXY": proxy}),
+        stdout=open(HERE / f"live_{slot}_host.log", "w"), stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+
+    kind, user, text = "other", "", ""
+    ok = False
+    try:
+        for _ in range(60):
+            if STOP.is_set():
+                raise RuntimeError("stopping")
+            time.sleep(1)
+            if cdp_alive(port):
+                break
+        else:
+            kind = "host_gone"
+            raise RuntimeError("host did not boot")
+        with open(drv_log, "w") as fh:
+            subprocess.run([PY, "-u", "stealth_driver.py"], cwd=str(HERE),
+                           stdout=fh, stderr=subprocess.STDOUT, timeout=900,
+                           env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy,
+                                          "STEALTH_CDP": "1", "STEALTH_SEED": seed}))
+        text = drv_log.read_text(encoding="utf-8", errors="replace")
+        kind = classify(text)
+        ok = kind == "created"
+        m = re.search(r"saved (\S+) to created\.txt", text)
+        user = m.group(1) if m else ""
+    except Exception as e:
+        text += f"\nRUNNER {type(e).__name__}: {e}\n"
+        if kind != "host_gone":
+            kind = classify(text)
+    finally:
+        kill_slot(host, profile)
+        # delete the throwaway profile: otherwise every attempt leaves ~15-40 MB
+        # behind and the guest fills up (8.3 GB had accumulated)
+        try:
+            import shutil
+            shutil.rmtree(profile, ignore_errors=True)
+        except Exception:
+            pass
+
+    dur = round(time.time() - t0, 1)
+    with LOCK:
+        STATS["attempts"] += 1
+        STATS[kind] = STATS.get(kind, 0) + 1
+        if ok:
+            STATS["created"] += 1
+        with open(OUT, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"slot": slot, "kind": kind, "ok": ok, "user": user,
+                                "seed": seed, "exit": reg, "sess": sess, "dur_s": dur,
+                                "ts": time.time()}) + "\n")
+        print(f"  w{slot}: {kind:10s} {dur:6.1f}s {reg}/{sess}" + (f" -> {user}" if ok else ""),
+              flush=True)
+    return ok, kind
+
+
+def globalize_now(user, cookie, proxy):
+    """Globalize the account on the SAME exit that created it, immediately.
+
+    A fresh .ROBLOSECURITY is IP-bound for its first minutes, so running it
+    through a different region later (the old import chain) returns 401 and the
+    account is lost before it can be imported.
+    """
+    try:
+        import globalize as gz
+    except Exception as e:
+        print(f"  globalize: import failed ({type(e).__name__})", flush=True)
+        return False
+    for attempt in range(2):
+        try:
+            new_cookie, stage = gz.globalize(cookie, proxy)
+        except Exception as e:
+            new_cookie, stage = None, f"exc_{type(e).__name__}"
+        if new_cookie:
+            with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
+                f.write(f"{user}:{new_cookie}\n")
+            with open(HERE / "bypass_at.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps({"user": user, "ts": time.time(), "src": "cdp-inline"}) + "\n")
+            print(f"  globalize: {user} ok (same exit, attempt {attempt+1})", flush=True)
+            return True
+        print(f"  globalize: {user} stage={stage} (attempt {attempt+1})", flush=True)
+        time.sleep(2)
+    return False
+
+
+def worker(slot, stagger, windows):
+    time.sleep(stall(stagger, slot))
+    while not STOP.is_set():
+        # a line is leased to this attempt only -- two windows can never share
+        # an exit, even when their attempts run at different speeds
+        wait_for_headroom()
+        proxy = acquire_line()
+        if not proxy:
+            time.sleep(2)
+            continue
+        seed = str(random.randint(10_000, 99_999_999))
+        ok, kind = False, "other"
+        try:
+            ok, kind = run_attempt(slot, proxy, seed)
+        except Exception:
+            pass
+        finally:
+            failed = kind == "proxy_dead"
+            if ok:
+                # created.txt line is  user:password:cookie
+                try:
+                    last = (HERE / "created.txt").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1]
+                    user, _pwd, cookie = last.split(":", 2)
+                    globalize_now(user.strip(), cookie.strip(), proxy)
+                except Exception as e:
+                    print(f"  globalize: cannot read created.txt ({type(e).__name__})", flush=True)
+            release_line(proxy, failed)
+        # short, jittered breather for THIS slot only
+        time.sleep(random.uniform(2, 6))
+
+
+def stall(stagger, slot):
+    return slot * stagger + random.uniform(0, 3)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--windows", type=int, default=6)
+    ap.add_argument("--stagger", type=float, default=8.0)
+    a = ap.parse_args()
+
+    if not proxies():
+        raise SystemExit("proxy.txt is empty")
+    # clean only leftovers from previous *runs*: orphan hosts hold ports 9240+
+    # (their profile lives in the environment, not the command line, so match
+    # the process name) plus any WebView2 still using a wv2_live profile
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process | Where-Object { "
+                        "($_.Name -like 'python*' -and $_.CommandLine -match 'webview2_host') -or "
+                        "($_.CommandLine -like '*wv2_live*') } | "
+                        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                       capture_output=True, timeout=90)
+    except Exception:
+        pass
+    time.sleep(3)
+
+    print(f"self-healing CDP fleet: {a.windows} independent window(s), "
+          f"stagger {a.stagger:.0f}s — a dead window restarts alone", flush=True)
+    threads = [threading.Thread(target=worker, args=(s, a.stagger, a.windows), daemon=True)
+               for s in range(a.windows)]
+    for t in threads:
+        t.start()
+    try:
+        while True:
+            time.sleep(60)
+            with LOCK:
+                s = dict(STATS)
+            print(f"[1m] attempts={s['attempts']} created={s['created']} "
+                  f"cdp_dead={s.get('cdp_dead',0)} host_gone={s.get('host_gone',0)} "
+                  f"mint={s.get('mint',0)} refusal={s.get('refusal',0)}", flush=True)
+    except KeyboardInterrupt:
+        STOP.set()
+
+
+if __name__ == "__main__":
+    main()
