@@ -364,6 +364,17 @@ def main():
         if not w32.focus():             # verify we really own the foreground
             time.sleep(0.5)
             w32.focus()
+        # JS click first: under Linux Chrome/Xvfb the synthetic mouse events
+        # can miss buttons inside the wizard overlay, which leaves the form
+        # invalid and the final Continue disabled forever
+        try:
+            ok = ev(ws, "(() => { const e = " + expr + "; if (!e) return false;"
+                        " e.scrollIntoView({block:'center'}); e.click(); return true; })()")
+            if ok:
+                time.sleep(0.4)
+                return True
+        except Exception:
+            pass
         r = os_rect(expr)
         if not r:
             return False
@@ -730,19 +741,65 @@ def main():
         w32.type_text(user)
         w32.pause("short")
         uval = ev(ws, "document.getElementById('signup-username').value") or ""
+        if not uval:
+            # the classic layout ignores synthetic key events; insertText fires a
+            # real editing event that React accepts
+            try:
+                # a mouse click lands on the overlay, not the input (activeElement
+                # stayed rbx-body); focus programmatically then insert the text
+                ev(ws, "(() => { const u = document.getElementById('signup-username');"
+                       " if (u) { u.focus(); u.select && u.select(); } return true; })()")
+                time.sleep(0.2)
+                rpc(ws, "Input.insertText", {"text": user})
+                time.sleep(0.4)
+                uval = ev(ws, "document.getElementById('signup-username').value") or ""
+                _act = ev(ws, "document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : 'none'")
+                print(f"  [dbg] after insertText value={uval!r} active={_act!r}")
+            except Exception:
+                pass
         if uval:
             break
         print(f"  username attempt {attempt+1}: empty, retrying")
     print(f"username typed: {uval}")
 
     # 3) gender -- OS click on the random gender's control
-    g = (os_click_btn(f"^{b_gender.lower()}$")
-         or os_click_expr(f"""
-            Array.from(document.querySelectorAll('[role=radio],input[type=radio],label,div,span'))
-              .find(e => e.offsetParent !== null && e.children.length === 0
-                      && /^{b_gender}$/i.test(((e.innerText||'').trim()) + ' '
-                                              + (e.getAttribute('aria-label')||'')))
-         """))
+    g = False
+    for _try in range(6):
+        g = (os_click_btn(f"\b{b_gender.lower()}\b")
+             or os_click_expr(f"""
+                (() => {{
+                  const shown = e => {{ const b = e.getBoundingClientRect();
+                                       return b.width > 0 && b.height > 0; }};
+                  return Array.from(document.querySelectorAll(
+                      '[role=radio],input[type=radio],label,div,span'))
+                    .find(e => shown(e) && e.children.length === 0
+                            && /\b{b_gender}\b/i.test(((e.innerText||'').trim()) + ' '
+                                                    + (e.getAttribute('aria-label')||'')));
+                }})()
+             """))
+        if g:
+            break
+        time.sleep(1.0)
+    if not g:
+        try:
+            _rep = ev(ws, """(() => {
+              const out = [];
+              document.querySelectorAll('*').forEach(e => {
+                const t = (e.innerText || '').trim();
+                if (t === 'Male' || t === 'Female') {
+                  out.push(e.tagName + '|role=' + (e.getAttribute('role') || '')
+                    + '|aria=' + (e.getAttribute('aria-label') || '')
+                    + '|dis=' + (e.disabled === true)
+                    + '|ad=' + (e.getAttribute('aria-disabled') || '')
+                    + '|cls=' + ((e.className || '').toString().slice(0, 40))
+                    + '|html=' + e.outerHTML.slice(0, 160));
+                }
+              });
+              return JSON.stringify(out.slice(0, 6));
+            })()""")
+            print("gender DOM:", str(_rep)[:900])
+        except Exception as e:
+            print("gender DOM dump failed:", type(e).__name__)
     print(f"gender {b_gender}: {'clicked' if g else 'not found'}")
     if not g:
         print("  buttons on page: " + str(ev(ws, """
@@ -763,6 +820,16 @@ def main():
             w32.type_text(pwd)
             w32.pause("short")
             plen = ev(ws, "document.getElementById('signup-password').value.length") or 0
+            if not plen:
+                try:
+                    ev(ws, "(() => { const u = document.getElementById('signup-password');"
+                           " if (u) { u.focus(); u.select && u.select(); } return true; })()")
+                    time.sleep(0.2)
+                    rpc(ws, "Input.insertText", {"text": pwd})
+                    time.sleep(0.4)
+                    plen = ev(ws, "document.getElementById('signup-password').value.length") or 0
+                except Exception:
+                    pass
             if plen:
                 break
             print(f"  password attempt {attempt+1}: still {plen} chars, retrying")
