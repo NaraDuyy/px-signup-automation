@@ -49,6 +49,18 @@ APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 _msg_id = 0
 _WS = None
 
+# --- data meter + optional asset blocking (set WV2_OPT=1 to enable A+B+C) ---
+_bytes_total = 0            # running tally of CDP encodedDataLength (bytes on the wire)
+_count_bytes = False
+OPT = os.environ.get("WV2_OPT", "1") != "0"   # data saver on by default; WV2_OPT=0 to compare
+BLOCKED_URLS = [
+    "*.png*", "*.jpg*", "*.jpeg*", "*.gif*", "*.webp*", "*.svg*", "*.ico*", "*.bmp*",
+    "*.woff*", "*.ttf*", "*.otf*", "*.eot*",
+    "*.mp4*", "*.webm*", "*.m4s*", "*.m3u8*", "*.mp3*", "*.ogg*",
+    "*google-analytics.com*", "*googletagmanager.com*", "*doubleclick.net*",
+    "*hotjar.com*", "*newrelic.com*", "*nr-data.net*", "*facebook.net*",
+]
+
 
 def _reconnect():
     """Re-attach to the page target after a websocket failure."""
@@ -65,7 +77,7 @@ def _reconnect():
 
 
 def rpc(ws, method, params=None, timeout=60):
-    global _msg_id, _WS
+    global _msg_id, _WS, _bytes_total
     if _WS is None:
         _WS = ws
     for attempt in range(3):
@@ -82,6 +94,12 @@ def rpc(ws, method, params=None, timeout=60):
                                                             str(msg["error"])))
                     return msg.get("result", {})
                 if msg.get("id") is None and msg.get("method"):
+                    if _count_bytes and msg["method"] == "Network.loadingFinished":
+                        try:
+                            _bytes_total += int((msg.get("params") or {}).get(
+                                "encodedDataLength") or 0)
+                        except Exception:
+                            pass
                     continue
         except RuntimeError:
             raise
@@ -103,6 +121,56 @@ def ev(ws, expr):
         # instead of killing the whole run
         return None
     return r.get("result", {}).get("value")
+
+
+def enable_meter(ws):
+    """Turn on CDP Network (so bytes can be tallied) and, under WV2_OPT, block
+    images / fonts / media / trackers before the page navigates."""
+    global _count_bytes
+    rpc(ws, "Network.enable", {})
+    # Count REAL wire bytes: with cache off, nothing is served locally, so the
+    # meter reflects what actually crosses the proxy (fresh per-account profiles
+    # start with an empty cache anyway, so this costs nothing in practice).
+    rpc(ws, "Network.setCacheDisabled", {"cacheDisabled": True})
+    if OPT:
+        rpc(ws, "Network.setBlockedURLs", {"urls": BLOCKED_URLS})
+        print(f"  data saver ON: blocking {len(BLOCKED_URLS)} patterns "
+              "(images/fonts/media/trackers)", flush=True)
+    _count_bytes = True
+
+
+def _drain_meter(ws, seconds=1.5):
+    """Read buffered CDP events so late loadingFinished totals are not missed."""
+    global _bytes_total
+    end = time.time() + seconds
+    try:
+        _WS.settimeout(0.4)
+    except Exception:
+        return
+    while time.time() < end:
+        try:
+            msg = json.loads(_WS.recv())
+        except Exception:
+            break
+        if _count_bytes and msg.get("method") == "Network.loadingFinished":
+            try:
+                _bytes_total += int((msg.get("params") or {}).get(
+                    "encodedDataLength") or 0)
+            except Exception:
+                pass
+
+
+def report_bytes():
+    """Print the total bytes this signup pulled over the proxy (runs at exit)."""
+    try:
+        if _WS is not None and _count_bytes:
+            _drain_meter(_WS, 1.5)
+    except Exception:
+        pass
+    mb = _bytes_total / (1024 * 1024)
+    tag = "optimized A+B+C" if OPT else "baseline"
+    print(f"DATA USED [{tag}]: {mb:.2f} MB ({_bytes_total:,} bytes over the proxy)",
+          flush=True)
 
 
 INTERCEPT = r"""
@@ -172,13 +240,23 @@ def main():
     page = next(t for t in targets if t.get("type") == "page")
     ws = websocket.create_connection(page["webSocketDebuggerUrl"])
     print(f"attached: {page['title']}")
+    import atexit
+    atexit.register(report_bytes)   # print MB used on the way out, however we exit
 
     # --- network layer (CDP): Chrome UA to render the form, cookies, intercept
     rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
     rpc(ws, "Network.setExtraHTTPHeaders",
         {"headers": {"Accept-Language": "en-US,en;q=0.9"}})
+    enable_meter(ws)     # data meter on; blocks heavy assets when WV2_OPT is set
     try:
-        ev(ws, f"location.href = '{URL}'; 'go'")
+        if OPT:
+            # B: the host booted to about:blank, so THIS is the one real load.
+            # Don't reload if we somehow already landed on the form.
+            cur = ev(ws, "location.href") or ""
+            if "createaccount" not in cur:
+                ev(ws, f"location.href = '{URL}'; 'go'")
+        else:
+            ev(ws, f"location.href = '{URL}'; 'go'")
     except Exception:
         pass
     # Wait for the form and NORMALISE the ids: the classic and wizard builds, and
@@ -204,6 +282,8 @@ def main():
     rendered = False
     last = ""
     classic_hint = None
+    reloaded_once = False
+    reload_at = (45,) if OPT else (35, 70, 95)   # C: a light page needs one nudge
     for i in range(120):
         time.sleep(1)
         try:
@@ -215,7 +295,11 @@ def main():
             break
         # a heavy page behind a residential exit can sit in 'loading' for a long
         # time; nudge it rather than waiting out the whole window
-        if i in (35, 70, 95) and 'inputs":0' in last.replace(" ", ""):
+        nudge = (i in reload_at) and 'inputs":0' in last.replace(" ", "")
+        if OPT:
+            nudge = nudge and not reloaded_once   # C: at most one reload
+        if nudge:
+            reloaded_once = True
             print(f"  page still loading at t+{i}s -> reload", flush=True)
             try:
                 ev(ws, "location.reload(); 'reload'")

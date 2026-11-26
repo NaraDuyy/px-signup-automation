@@ -32,6 +32,7 @@ chromedriver-win64/
 extension/
 tmp_setup/
 downloaded_files/
+wv2sdk/
 
 # legacy checker (kept on disk; lives in its own repo)
 archive/
@@ -52,6 +53,9 @@ proxy.active
 bridge_state.json
 px_cookies.json
 bypass_result.txt
+created_at.jsonl
+bypass_at.jsonl
+unglobalized.txt
 
 # one-off probes
 home_probe.py

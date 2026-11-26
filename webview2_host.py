@@ -196,8 +196,11 @@ class Host:
                     hlog(f"nav event -> {e.Uri[:110]}")
                 wv.NavigationStarting += on_nav
                 wv.NavigationCompleted += on_nav
-                wv.Navigate(URL)
-                hlog(f"boot done; Navigate({URL[:60]}) called")
+                # Under WV2_OPT the driver performs the one real navigation (with
+                # asset blocking already set up), so boot cheap to about:blank.
+                boot_url = URL if os.environ.get("WV2_OPT") == "0" else "about:blank"
+                wv.Navigate(boot_url)
+                hlog(f"boot done; Navigate({boot_url[:60]}) called")
             except Exception as e:
                 hlog(f"on_ready failed: {type(e).__name__}: {str(e)[:200]}")
 
