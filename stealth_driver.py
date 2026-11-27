@@ -870,15 +870,20 @@ def main():
             # the page tells us the signup POST's verdict; a >=400 means the
             # server already refused, so waiting the full window is pointless
             _sig = signup_status()
+            _code = 0
             if _sig:
                 try:
                     _code = int(_sig.get("s") or 0)
                 except Exception:
                     _code = 0
-                if _code >= 400:
-                    print(f"  [sig] signup answered {_code} -> "
-                          f"refused at +{time.time() - t0:.0f}s", flush=True)
-                    return None, "refused_%d" % _code
+            if _code >= 400:
+                print(f"  [sig] signup answered {_code} -> "
+                      f"refused at +{time.time() - t0:.0f}s", flush=True)
+                return None, "refused_%d" % _code
+            # NOTE: only a real status is actionable. Aborting when the signup
+            # request has not appeared yet killed attempts that would have
+            # succeeded (success fell to 38%), and status-0 aborts measured no
+            # better, so a >=400 is the only reliable early exit here.
             _k = refusal_kind()
             if _k:
                 return None, _k
@@ -1216,6 +1221,10 @@ def main():
         if rob:
             save_account(rob)
             return 0
+        if _ref == "silent_block":
+            print(f"submit swallowed (no signup request) at "
+                  f"+{time.time() - _t_click:.0f}s -> recycling window")
+            return 1
         if _ref == "px_hold":
             print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
                   " -> abandoning attempt (recycle this window)")
@@ -1468,6 +1477,10 @@ def main():
                 if rob:
                     save_account(rob)
                     return 0
+                if _ref == "silent_block":
+                    print(f"submit swallowed (no signup request) at "
+                          f"+{time.time() - _t_click:.0f}s -> recycling window")
+                    return 1
                 if _ref == "px_hold":
                     print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
                           " -> abandoning attempt (recycle this window)")

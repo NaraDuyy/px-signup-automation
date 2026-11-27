@@ -209,6 +209,8 @@ def classify(text):
         return "cdp_dead"
     if "px hold challenge up" in text:
         return "px_hold"
+    if "submit swallowed" in text:
+        return "blocked"
     if "refusal screen detected:" in text:
         return "refusal"
     if "[sig] signup answered" in text:
