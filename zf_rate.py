@@ -1,18 +1,25 @@
 """How many requests do we actually send ZeroFarm per hour?
 
 Reads `zf_calls.jsonl` (written by zerofarm_bridge._meter, one line per API
-call) on every host and reports measured counts — no schedule arithmetic.
+call) and reports measured counts -- no schedule arithmetic.
 
-    python zf_rate.py            # last 60 minutes
-    python zf_rate.py 180        # last 3 hours
+    python zf_rate.py            # local host, last 60 minutes
+    python zf_rate.py 180        # local host, last 3 hours
+    python zf_rate.py --all      # sweep every host over ssh (legacy fleet)
+
+The fleet is one host now, so local mode is the default: run it on the box that
+owns the log. --all is kept for the older multi-host layout; retired hosts
+report ERR/timeout, which is expected and no longer meaningful.
 """
 import json
+import pathlib
 import subprocess
 import sys
 import time
 
 KEY = "C:/Users/ADMIN/.ssh/win10new_ed25519"
 HOSTS = ["win10-new"] + [f"Duy@192.168.184.{137 + i}" for i in range(1, 11)]
+LOG = "zf_calls.jsonl"
 
 REMOTE = r"""
 import json, time, collections, pathlib
@@ -30,8 +37,30 @@ if p.exists():
             rows.append(d)
 c = collections.Counter(r.get('p') for r in rows)
 bad = sum(1 for r in rows if str(r.get('c')) not in ('200', '201'))
-print(json.dumps({'n': len(rows), 'paths': dict(c), 'errors': bad}))
+defer = sum(1 for r in rows if r.get('c') == 'DEFERRED')
+print(json.dumps({'n': len(rows), 'paths': dict(c), 'errors': bad,
+                  'deferred': defer}))
 """
+
+
+def summarise(rows, window):
+    hours = max(window / 3600, 0.001)
+    paths, errs, defer = {}, 0, 0
+    for r in rows:
+        paths[str(r.get("p"))] = paths.get(str(r.get("p")), 0) + 1
+        if str(r.get("c")) not in ("200", "201"):
+            errs += 1
+        if r.get("c") == "DEFERRED":
+            defer += 1
+    return len(rows), paths, errs, defer, hours
+
+
+def show(n, paths, errs, defer, hours):
+    print(f"measured window: {hours:.1f} h")
+    print(f"total requests : {n}  -> {n / hours:.0f}/hour")
+    print(f"non-2xx        : {errs}   deferred: {defer}")
+    for p, c in sorted(paths.items(), key=lambda kv: -kv[1]):
+        print(f"  {p:28} {c:6}  ({c / hours:.1f}/h)")
 
 
 def probe(host, window):
@@ -54,32 +83,44 @@ def probe(host, window):
 
 
 def main():
-    window = int(sys.argv[1]) * 60 if len(sys.argv) > 1 else 3600
-    total, by_path, errors = 0, {}, 0
-    per_host = {}
-    for h in HOSTS:
-        got = probe(h, window)
-        err = got.get("error")
-        if err:
-            per_host[h] = f"ERR {err}"
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    window = int(args[0]) * 60 if args else 3600
+
+    if "--all" in sys.argv:
+        rows, per_host = [], {}
+        for h in HOSTS:
+            got = probe(h, window)
+            err = got.get("error")
+            if err:
+                per_host[h] = f"ERR {err}"
+                continue
+            per_host[h] = int(got.get("n") or 0)
+            paths = got.get("paths")
+            if isinstance(paths, dict):
+                for p, c in paths.items():
+                    for _ in range(int(c)):
+                        rows.append({"p": p, "c": "200"})
+        n, paths, errs, defer, hours = summarise(rows, window)
+        show(n, paths, errs, defer, hours)
+        for h, v in per_host.items():
+            print(f"  {h:24} {v}")
+        return
+
+    p = pathlib.Path(LOG)
+    if not p.exists():
+        print(f"no {LOG} here -- run this on the host that owns the log, "
+              f"or pass --all")
+        return
+    now = time.time()
+    rows = []
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            d = json.loads(line)
+        except Exception:
             continue
-        n = int(got.get("n") or 0)
-        per_host[h] = n
-        total += n
-        errors += int(got.get("errors") or 0)
-        paths = got.get("paths")
-        if isinstance(paths, dict):
-            for p, c in paths.items():
-                by_path[str(p)] = by_path.get(str(p), 0) + int(c)
-    hours = max(window / 3600, 0.001)
-    print(f"measured window: {hours:.1f} h")
-    print(f"total requests : {total}  -> {total / hours:.0f}/hour")
-    print(f"non-2xx        : {errors}")
-    for h, n in per_host.items():
-        print(f"  {h:24} {n}")
-    print("by path:")
-    for p, n in sorted(by_path.items(), key=lambda kv: -kv[1]):
-        print(f"  {p:28} {n:6}  ({n / hours:.1f}/h)")
+        if now - float(d.get("ts") or 0) <= window:
+            rows.append(d)
+    show(*summarise(rows, window))
 
 
 if __name__ == "__main__":
