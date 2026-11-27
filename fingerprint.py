@@ -123,3 +123,11 @@ def apply(ws, rpc, fp):
         pass
     rpc(ws, "Page.addScriptToEvaluateOnNewDocument",
         {"source": NOISE_JS.replace("__FP__", json.dumps(fp))})
+    # addScriptToEvaluateOnNewDocument only covers documents created after it is
+    # registered, and on some targets it never fires at all -- apply the same
+    # payload to the document that is already loaded so the profile is live now
+    try:
+        rpc(ws, "Runtime.evaluate",
+            {"expression": NOISE_JS.replace("__FP__", json.dumps(fp))})
+    except Exception:
+        pass

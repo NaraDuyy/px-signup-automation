@@ -457,6 +457,19 @@ def main():
             import fingerprint as _fp
             _fp.apply(ws, rpc, _fp.profile(int(os.environ.get("STEALTH_SEED", "1"))))
             print("STEALTH: CDP input + per-window fingerprint applied", flush=True)
+            # the fingerprint is also evaluated on the live document (see
+            # fingerprint.apply), so no reload is needed here -- a reload would
+            # discard that patch on targets where the new-document script
+            # never fires
+            try:
+                _w = ev(ws, "(() => { const c = document.createElement('canvas')"
+                            ".getContext('webgl');"
+                            " if (!c) return 'no-ctx';"
+                            " const d = c.getExtension('WEBGL_debug_renderer_info');"
+                            " return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'no-ext'; })()")
+                print(f"  [dbg] effective webgl: {_w}", flush=True)
+            except Exception:
+                pass
         except Exception as e:
             print(f"STEALTH: fingerprint failed {type(e).__name__}", flush=True)
     else:
@@ -1227,19 +1240,34 @@ def main():
                     # disabled placeholders plus one unlabelled enabled control.
                     # Dismiss the passkey offer, then click whatever remains.
                     for _w in range(12):
-                        ok2 = ev(ws, """(() => {
+                        # locate the control, then click it with TRUSTED input:
+                        # an untrusted element.click() is exactly what the
+                        # anti-bot re-score rejects on this path
+                        loc = ev(ws, """(() => {
                           const vis = b => { const r = b.getBoundingClientRect();
                                              return r.width > 0 && r.height > 0; };
                           const btns = Array.from(document.querySelectorAll('button,[role=button]'))
                                          .filter(b => !b.disabled && vis(b));
                           const lbl = b => ((b.innerText || '') + ' ' +
                                             (b.getAttribute('aria-label') || '')).trim();
-                          const skip = btns.find(b => /passkey|not now|skip|later|use password/i.test(lbl(b)));
-                          if (skip) { skip.click(); return 'skip'; }
-                          const cont = btns.find(b => /continue|sign ?up|next|create/i.test(lbl(b)));
-                          if (cont) { cont.click(); return 'continue'; }
-                          return 'none';
+                          const pick = btns.find(b => /passkey|not now|skip|later|use password/i.test(lbl(b)))
+                                    || btns.find(b => /continue|sign ?up|next|create/i.test(lbl(b)));
+                          if (!pick) return null;
+                          const r = pick.getBoundingClientRect();
+                          return JSON.stringify({x: Math.round(r.left + r.width / 2),
+                                                 y: Math.round(r.top + r.height / 2),
+                                                 t: (pick.innerText || '').trim().slice(0, 16)});
                         })()""")
+                        if loc:
+                            import json as _json
+                            try:
+                                _p = _json.loads(loc)
+                                w32.click_at(int(_p["x"]), int(_p["y"]))
+                                ok2 = "continue"
+                            except Exception:
+                                ok2 = "none"
+                        else:
+                            ok2 = "none"
                         if ok2 in ("skip", "continue"):
                             print(f"  [dbg] passkey/submit handled: {ok2}")
                             ok2 = True
