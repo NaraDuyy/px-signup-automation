@@ -51,6 +51,26 @@ _LEASED_LINES = set()
 _FAILS = {}      # line -> consecutive connection failures
 _BAD = {}        # line -> evicted_at (probation, retried after 30 min)
 _BAD_TTL = 1800
+_ALIVE = {}      # line -> last successful liveness probe
+_ALIVE_TTL = 90  # re-probe a healthy line at most this often
+
+
+def _line_alive(line, timeout=6):
+    """Cheap end-to-end check through the proxy.
+
+    The pool's own refill never actually tests a session, so a dead one used to
+    cost a full ~100 s attempt ending in 'page still loading'. A single HTTPS
+    request through the proxy costs ~0.3-1 s and tells us the truth.
+    """
+    try:
+        import requests as _rq
+        p = line if "://" in line else "http://" + line
+        r = _rq.get("https://www.gstatic.com/generate_204",
+                    proxies={"http": p, "https": p}, timeout=timeout)
+        return r.status_code in (200, 204)
+    except Exception:
+        return False
+
 
 
 def _sync_pool():
@@ -79,6 +99,14 @@ def acquire_line():
                     continue
                 if bad_at:
                     _BAD.pop(line, None)   # probation served, give it another go
+                # probe before spending an attempt: a dead session otherwise
+                # burns ~100 s and ends as 'page still loading'
+                ok_at = _ALIVE.get(line, 0)
+                if time.time() - ok_at > _ALIVE_TTL:
+                    if not _line_alive(line):
+                        _BAD[line] = time.time()
+                        continue
+                    _ALIVE[line] = time.time()
                 _LEASED_LINES.add(line)
                 return line
         time.sleep(0.25)

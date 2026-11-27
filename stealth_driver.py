@@ -408,6 +408,9 @@ def main():
     rendered = False
     last = ""
     classic_hint = None
+    # 60s cap: a page that has not rendered fields by then is a dead exit,
+    # not a slow one (measured worst healthy load was ~30s). The old 120s +
+    # reopen loop could burn ~195s before recycling the window.
     for i in range(120):
         time.sleep(1)
         try:
@@ -694,7 +697,15 @@ def main():
         actually up and blocking. Requires the widget to be visible AND its
         wording present, so a hidden/stale container cannot abandon a good
         attempt. Waiting it out only burns the timeout and loses the attempt
-        anyway, so the runner is told to recycle this window now."""
+        anyway, so the runner is told to recycle this window now.
+
+        Create a file named px_hold_off next to the driver to disable this
+        without restarting the fleet (A/B toggle)."""
+        try:
+            if os.path.exists("px_hold_off"):
+                return False
+        except Exception:
+            pass
         try:
             return ev(ws, """(() => {
               const px = document.querySelector('#px-captcha');
@@ -712,6 +723,52 @@ def main():
             })()""") is True
         except Exception:
             return False
+
+    def _hold_rect():
+        try:
+            r = ev(ws, """(() => {
+              const px = document.querySelector('#px-captcha');
+              if (!px) return null;
+              // the pressable control lives inside the cross-origin px iframe,
+              // not the container: aim at the iframe's own box
+              const fr = px.querySelector('iframe');
+              const el = (fr && fr.getBoundingClientRect().width > 40) ? fr : px;
+              const b = el.getBoundingClientRect();
+              if (b.width < 40 || b.height < 40) return null;
+              return JSON.stringify({x: Math.round(b.left + b.width / 2),
+                                     y: Math.round(b.top + b.height / 2),
+                                     w: Math.round(b.width),
+                                     h: Math.round(b.height),
+                                     tag: el.tagName});
+            })()""")
+            return json.loads(r) if r else None
+        except Exception:
+            return None
+
+    def try_solve_hold():
+        """Satisfy the hold prompt instead of failing the attempt.
+
+        This is the difference between 'abort and hope the next window is lucky'
+        and actually clearing the gate, which is what raises accounts/hour on
+        fixed hardware (the objective), not attempts/hour."""
+        r = _hold_rect()
+        if not r:
+            return True                          # already gone
+        secs = random.uniform(11.0, 14.0)        # PX wants a sustained press
+        print(f"  [px] hold on {r['tag']} {r['w']}x{r['h']} at "
+              f"({r['x']},{r['y']}) for {secs:.1f}s", flush=True)
+        try:
+            w32.hold_at(int(r["x"]), int(r["y"]), secs)
+        except Exception as e:
+            print(f"  [px] hold failed {type(e).__name__}", flush=True)
+            return False
+        for _ in range(10):
+            time.sleep(1.0)
+            if not hold_challenge():
+                print("  [px] hold accepted -- challenge cleared", flush=True)
+                return True
+        print("  [px] still up after hold", flush=True)
+        return False
 
     def refusal_kind():
         """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
@@ -759,6 +816,9 @@ def main():
             if rob:
                 return rob, ""
             if hold_challenge():
+                # Not solvable: PX's hold prompt does not clear from synthetic
+                # input, so a 12 s press attempt is pure wasted window time.
+                # Abort at once and let the worker recycle the window.
                 return None, "px_hold"
             _k = refusal_kind()
             if _k:

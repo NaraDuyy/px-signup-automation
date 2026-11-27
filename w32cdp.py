@@ -91,6 +91,30 @@ class CDPShim:
             time.sleep(random.uniform(0.006, 0.020))
         self._x, self._y = x, y
 
+    def hold_at(self, x, y, seconds=6.0):
+        """Press and HOLD at (x, y), then release.
+
+        The PX 'hold the button' widget only clears on a sustained press with
+        small movement while held -- a click (or a synthetic JS mousedown with
+        no duration) leaves it up.
+        """
+        self._move(x, y)
+        time.sleep(random.uniform(0.08, 0.2))
+        self._send("Input.dispatchMouseEvent",
+                   {"type": "mousePressed", "x": x, "y": y, "button": "left",
+                    "buttons": 1, "clickCount": 1, "pointerType": "mouse"})
+        end = time.time() + seconds
+        while time.time() < end:
+            self._send("Input.dispatchMouseEvent",
+                       {"type": "mouseMoved", "x": x + random.uniform(-1.5, 1.5),
+                        "y": y + random.uniform(-1.5, 1.5), "buttons": 1,
+                        "pointerType": "mouse"})
+            time.sleep(random.uniform(0.25, 0.7))
+        self._send("Input.dispatchMouseEvent",
+                   {"type": "mouseReleased", "x": x, "y": y, "button": "left",
+                    "buttons": 0, "clickCount": 1, "pointerType": "mouse"})
+        return True
+
     def click_at(self, x, y):
         # only submit-button clicks go through the serialized OS broker; menu /
         # dropdown clicks stay on CDP because they need sub-second timing
