@@ -377,6 +377,28 @@ def main():
     ws = websocket.create_connection(page["webSocketDebuggerUrl"])
     print(f"attached: {page['title']}")
 
+    # The profile now persists between attempts (recreating it cost ~100% CPU in
+    # profile writes), so wipe the identity here instead: no cookies, no storage,
+    # no cache -- the browser process stays warm, the session does not.
+    if os.environ.get("WV2_CLEAR_STATE", "1") == "1":
+        for _m, _p in (
+            ("Network.clearBrowserCookies", {}),
+            ("Network.clearBrowserCache", {}),
+            ("Storage.clearDataForOrigin",
+             {"origin": "https://www.roblox.com", "storageTypes": "all"}),
+            ("Storage.clearDataForOrigin",
+             {"origin": "https://auth.roblox.com", "storageTypes": "all"}),
+        ):
+            try:
+                rpc(ws, _m, _p)
+            except Exception:
+                pass
+        try:
+            ev(ws, "try{localStorage.clear();sessionStorage.clear();}catch(e){};'ok'")
+        except Exception:
+            pass
+        print("state cleared (cookies/storage/cache)", flush=True)
+
     # --- network layer (CDP): Chrome UA to render the form, cookies, intercept
     rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
     rpc(ws, "Network.setExtraHTTPHeaders",

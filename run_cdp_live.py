@@ -271,11 +271,22 @@ def run_attempt(slot, proxy, seed):
             kind = classify(text)
     finally:
         kill_slot(host, profile)
-        # delete the throwaway profile: otherwise every attempt leaves ~15-40 MB
-        # behind and the guest fills up (8.3 GB had accumulated)
+        # Keep the profile between attempts: deleting and recreating it every
+        # ~100s was the single biggest CPU cost we measured (100% CPU with zero
+        # browsers running -- profile writes plus Defender re-scanning them).
+        # Cookies/storage are cleared by the driver instead (WV2_CLEAR_STATE),
+        # and the directory is wiped only when it grows past the cap.
         try:
-            import shutil
-            shutil.rmtree(profile, ignore_errors=True)
+            total = 0
+            for root, _dirs, files in os.walk(profile):
+                for fn in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, fn))
+                    except OSError:
+                        pass
+            if total > 300 * 1024 * 1024:
+                import shutil
+                shutil.rmtree(profile, ignore_errors=True)
         except Exception:
             pass
 
