@@ -67,18 +67,69 @@ NOISE_JS = r"""
     Object.defineProperty(navigator, 'languages', {get: () => [FP.locale, 'en']});
     Object.defineProperty(navigator, 'platform', {get: () => FP.platform});
   } catch (e) {}
-  // WebGL vendor/renderer
+  // WebGL: vendor/renderer strings are the least of it. A software rasterizer
+  // (SwiftShader) exposes different MAX_* limits, precision formats and an
+  // extension set containing mobile texture formats -- a logical contradiction
+  // next to a claimed Windows D3D11 device. Match a real Windows ANGLE profile.
   try {
-    const patch = (proto) => {
-      const orig = proto.getParameter;
+    const P = {MAX_TEXTURE_SIZE: 16384, MAX_RENDERBUFFER_SIZE: 16384,
+      MAX_VERTEX_UNIFORM_VECTORS: 4096, MAX_FRAGMENT_UNIFORM_VECTORS: 1024,
+      MAX_VARYING_VECTORS: 30, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 32,
+      MAX_VERTEX_TEXTURE_IMAGE_UNITS: 16, MAX_TEXTURE_IMAGE_UNITS: 16,
+      MAX_CUBE_MAP_TEXTURE_SIZE: 16384, MAX_3D_TEXTURE_SIZE: 2048,
+      MAX_ARRAY_TEXTURE_LAYERS: 2048, MAX_DRAW_BUFFERS: 8,
+      MAX_COLOR_ATTACHMENTS: 8, MAX_SAMPLES: 16,
+      MAX_UNIFORM_BUFFER_BINDINGS: 24,
+      MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: 4};
+    const A = {MAX_VIEWPORT_DIMS: [32767, 32767],
+      ALIASED_POINT_SIZE_RANGE: [1, 1024], ALIASED_LINE_WIDTH_RANGE: [1, 1]};
+    const EXT = ["EXT_clip_control", "EXT_color_buffer_float",
+      "EXT_color_buffer_half_float", "EXT_conservative_depth", "EXT_depth_clamp",
+      "EXT_float_blend", "EXT_polygon_offset_clamp", "EXT_render_snorm",
+      "EXT_texture_compression_bptc", "EXT_texture_compression_rgtc",
+      "EXT_texture_filter_anisotropic", "EXT_texture_mirror_clamp_to_edge",
+      "EXT_texture_norm16", "KHR_parallel_shader_compile",
+      "NV_shader_noperspective_interpolation", "OES_draw_buffers_indexed",
+      "OES_sample_variables", "OES_shader_multisample_interpolation",
+      "OES_texture_float_linear", "OVR_multiview2", "WEBGL_blend_func_extended",
+      "WEBGL_clip_cull_distance", "WEBGL_compressed_texture_s3tc",
+      "WEBGL_compressed_texture_s3tc_srgb", "WEBGL_debug_renderer_info",
+      "WEBGL_debug_shaders", "WEBGL_lose_context", "WEBGL_multi_draw",
+      "WEBGL_polygon_mode", "WEBGL_provoking_vertex",
+      "WEBGL_shader_pixel_local_storage", "WEBGL_stencil_texturing"];
+    const patchGl = (proto) => {
+      if (!proto) return;
+      const rev = {}, revArr = {};
+      Object.keys(P).forEach(k => { if (proto[k] !== undefined) rev[String(proto[k])] = P[k]; });
+      Object.keys(A).forEach(k => { if (proto[k] !== undefined) revArr[String(proto[k])] = k; });
+      const og = proto.getParameter;
       proto.getParameter = function (p) {
+        const s = String(p);
+        if (s in rev) return rev[s];
+        if (s in revArr) return new Int32Array(A[revArr[s]]);
         if (p === 37445) return FP.webgl_vendor;
         if (p === 37446) return FP.webgl_renderer;
-        return orig.apply(this, arguments);
+        return og.apply(this, arguments);
+      };
+      const ogp = proto.getShaderPrecisionFormat;
+      if (ogp) proto.getShaderPrecisionFormat = function () {
+        const r = ogp.apply(this, arguments);
+        return r ? {rangeMin: 127, rangeMax: 127, precision: 23} : r;
+      };
+      proto.getSupportedExtensions = function () { return EXT.slice(); };
+      const ge = proto.getExtension;
+      proto.getExtension = function (n) {
+        if (EXT.indexOf(n) === -1) return null;
+        return ge.apply(this, arguments);
       };
     };
-    patch(WebGLRenderingContext.prototype);
-    if (window.WebGL2RenderingContext) patch(WebGL2RenderingContext.prototype);
+    patchGl(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
+    patchGl(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+  } catch (e) {}
+  // A Windows desktop always has a taskbar, so availHeight < height
+  try {
+    const S = {width: 1920, height: 1080, availWidth: 1920, availHeight: 1040};
+    Object.keys(S).forEach(k => Object.defineProperty(screen, k, {get: () => S[k]}));
   } catch (e) {}
   // canvas: tiny per-profile perturbation of a few pixels
   try {
