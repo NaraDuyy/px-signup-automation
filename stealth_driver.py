@@ -679,6 +679,30 @@ def main():
                 return rob
         return None
 
+    def hold_challenge():
+        """True when the PX 'hold the button / verify you are human' prompt is
+        actually up and blocking. Requires the widget to be visible AND its
+        wording present, so a hidden/stale container cannot abandon a good
+        attempt. Waiting it out only burns the timeout and loses the attempt
+        anyway, so the runner is told to recycle this window now."""
+        try:
+            return ev(ws, """(() => {
+              const px = document.querySelector('#px-captcha');
+              if (!px) return false;
+              const r = px.getBoundingClientRect();
+              const cs = getComputedStyle(px);
+              const vis = r.width > 40 && r.height > 40 &&
+                          cs.display !== 'none' && cs.visibility !== 'hidden' &&
+                          !/hidden/.test(px.className || '');
+              if (!vis) return false;
+              const t = ((document.body && document.body.innerText) || '').toLowerCase();
+              const own = px.innerText ? px.innerText.toLowerCase() : '';
+              return /hold|verify you are human|are you a human/.test(t + ' ' + own)
+                     || !!px.querySelector('iframe');
+            })()""") is True
+        except Exception:
+            return False
+
     def refusal_kind():
         """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
         try:
@@ -724,6 +748,8 @@ def main():
             rob = cookie_now()
             if rob:
                 return rob, ""
+            if hold_challenge():
+                return None, "px_hold"
             _k = refusal_kind()
             if _k:
                 return None, _k
@@ -1059,6 +1085,10 @@ def main():
         if rob:
             save_account(rob)
             return 0
+        if _ref == "px_hold":
+            print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
+                  " -> abandoning attempt (recycle this window)")
+            return 1
         if _ref:
             print(f"refusal screen detected: {_ref} at "
                   f"+{time.time() - _t_click:.0f}s; ending attempt")
@@ -1306,6 +1336,10 @@ def main():
                 if rob:
                     save_account(rob)
                     return 0
+                if _ref == "px_hold":
+                    print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
+                          " -> abandoning attempt (recycle this window)")
+                    return 1
                 if _ref:
                     print(f"refusal screen detected: {_ref} at "
                           f"+{time.time() - _t_click:.0f}s; ending attempt")

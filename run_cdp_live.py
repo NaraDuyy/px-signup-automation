@@ -179,6 +179,8 @@ def classify(text):
         return "mint"
     if "CDP DEAD" in text:
         return "cdp_dead"
+    if "px hold challenge up" in text:
+        return "px_hold"
     if "refusal screen detected: puzzle" in text:
         return "refusal"
     if "refusal screen detected: unknown_error" in text:
