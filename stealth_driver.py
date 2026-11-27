@@ -11,6 +11,8 @@ accepts real Win32 input and refuses synthetic CDP input. From now on:
 import json
 import os
 import pathlib
+import queue
+import threading
 import random
 import sys
 import time
@@ -118,10 +120,78 @@ def reopen_tab(ws_old=None):
         return False
 
 
+
+# --- threaded CDP client (CDP_THREADED=1) ------------------------------------
+# Blocking recv() per command is what makes a navigation race hang forever: the
+# reader below demultiplexes responses by id and parks events, so every call has
+# a hard timeout and the failure names the method that stalled.
+_READER = {"pending": {}, "lock": threading.Lock(), "alive": False, "thread": None}
+
+
+def _start_reader(ws):
+    _READER["alive"] = True
+
+    def loop():
+        while _READER["alive"]:
+            try:
+                raw = ws.recv()
+            except Exception as e:
+                _READER["alive"] = False
+                with _READER["lock"]:
+                    pend = list(_READER["pending"].values())
+                    _READER["pending"].clear()
+                for q in pend:
+                    q.put({"error": {"message": f"socket dead: {type(e).__name__}"}})
+                return
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            mid = msg.get("id")
+            if mid is None:
+                continue
+            with _READER["lock"]:
+                q = _READER["pending"].pop(mid, None)
+            if q:
+                q.put(msg)
+
+    t = threading.Thread(target=loop, daemon=True)
+    _READER["thread"] = t
+    t.start()
+
+
+def _rpc_threaded(ws, method, params, timeout):
+    global _msg_id
+    if not _READER["alive"]:
+        _start_reader(ws)
+    _msg_id += 1
+    mid = _msg_id
+    q = queue.Queue()
+    with _READER["lock"]:
+        _READER["pending"][mid] = q
+    try:
+        ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        try:
+            msg = q.get(timeout=timeout)
+        except queue.Empty:
+            with _READER["lock"]:
+                _READER["pending"].pop(mid, None)
+            raise TimeoutError(f"{method} id={mid} timed out after {timeout}s")
+        if "error" in msg:
+            raise RuntimeError(msg["error"].get("message", str(msg["error"])))
+        return msg.get("result", {})
+    finally:
+        pass
+
+
 def rpc(ws, method, params=None, timeout=60):
     global _msg_id, _WS
     if _WS is None:
         _WS = ws
+    if os.environ.get("CDP_THREADED") == "1":
+        return _rpc_threaded(_WS, method, params, timeout)
     for attempt in range(3):
         try:
             _WS.settimeout(timeout)
@@ -723,10 +793,61 @@ def main():
                 time.sleep(0.3)
             return f"FAILED (shows {select_shown(trig)!r})"
 
+        def pick_wizard_js(trig, want):
+            """Select via JS. The coordinate dance costs ~56s per field under
+            Chrome/Xvfb (10s trigger wait + 8 option polls); this needs no mouse
+            at all and is the reason the wizard path used to time out."""
+            r = ev(ws, """(() => {
+              const host = document.getElementById('%s');
+              if (!host) return 'no-host';
+              const sel = host.tagName === 'SELECT' ? host : host.querySelector('select');
+              if (sel) {
+                const proto = Object.getPrototypeOf(sel);
+                const d = Object.getOwnPropertyDescriptor(proto, 'value')
+                       || Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+                d.set.call(sel, %r);
+                if (!sel.value) {
+                  // month options carry numeric values, not names: match by text
+                  const want = %r.toLowerCase();
+                  const opt = Array.from(sel.options || []).find(o =>
+                      (o.text || '').trim().toLowerCase() === want
+                      || (o.text || '').trim().toLowerCase().slice(0, 3) === want.slice(0, 3));
+                  if (opt) { sel.selectedIndex = opt.index; }
+                }
+                sel.dispatchEvent(new Event('input', {bubbles:true}));
+                sel.dispatchEvent(new Event('change', {bubbles:true}));
+                return 'select:' + sel.value;
+              }
+              const btn = host.querySelector('button[role=combobox]') || host;
+              btn.click();
+              return 'opened';
+            })()""" % (trig, want, want))
+            if not r or str(r).startswith("no-host"):
+                return f"FAILED ({r})"
+            if str(r).startswith("select:"):
+                return f"set via select ({r})"
+            for _ in range(10):
+                time.sleep(0.4)
+                ok = ev(ws, """(() => {
+                  const want = %r.toLowerCase();
+                  const clean = s => (s || '').replace(/\\u001f/g, '').trim().toLowerCase();
+                  const shown = e => { const b = e.getBoundingClientRect();
+                                       return b.width > 0 && b.height > 0; };
+                  const cands = Array.from(document.querySelectorAll(
+                      '[role=option],[role=menuitem],div,li,span'))
+                    .filter(e => shown(e) && e.children.length === 0
+                              && clean(e.textContent) === want);
+                  const el = cands[cands.length - 1] || null;
+                  if (el) { el.click(); return 'clicked'; }
+                  return 'none';
+                })()""" % want)
+                if ok == "clicked":
+                    return "clicked via JS"
+            return f"FAILED (shows {select_shown(trig)!r})"
+
         for trig, want in (("MonthDropdown", b_month), ("DayDropdown", b_day),
                            ("YearDropdown", b_year)):
-            print(f"  {trig} <- {want}: {pick_wizard(trig, want)}")
-        w32.press_key(27)          # make sure no option portal is left open
+            print(f"  {trig} <- {want}: {pick_wizard_js(trig, want)}")
         w32.pause("short")
     w32.pause("medium")
 
@@ -755,6 +876,22 @@ def main():
                 uval = ev(ws, "document.getElementById('signup-username').value") or ""
                 _act = ev(ws, "document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : 'none'")
                 print(f"  [dbg] after insertText value={uval!r} active={_act!r}")
+                if not uval:
+                    # React caches the value descriptor; the native prototype
+                    # setter plus an input event is a fill React always accepts,
+                    # and it needs no focus at all
+                    try:
+                        uval = ev(ws, "(() => { const el = document.getElementById('signup-username');"
+                                      " if (!el) return '';"
+                                      " const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
+                                      " || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                                      " d.set.call(el, " + repr(user) + ");"
+                                      " el.dispatchEvent(new Event('input', {bubbles:true}));"
+                                      " el.dispatchEvent(new Event('change', {bubbles:true}));"
+                                      " return el.value; })()") or ""
+                        print(f"  [dbg] native setter -> {uval!r}")
+                    except Exception as e:
+                        print(f"  [dbg] setter failed {type(e).__name__}")
             except Exception:
                 pass
         if uval:
@@ -764,22 +901,21 @@ def main():
 
     # 3) gender -- OS click on the random gender's control
     g = False
-    for _try in range(6):
-        g = (os_click_btn(f"\b{b_gender.lower()}\b")
-             or os_click_expr(f"""
-                (() => {{
-                  const shown = e => {{ const b = e.getBoundingClientRect();
-                                       return b.width > 0 && b.height > 0; }};
-                  return Array.from(document.querySelectorAll(
-                      '[role=radio],input[type=radio],label,div,span'))
-                    .find(e => shown(e) && e.children.length === 0
-                            && /\b{b_gender}\b/i.test(((e.innerText||'').trim()) + ' '
-                                                    + (e.getAttribute('aria-label')||'')));
-                }})()
-             """))
+    for _try in range(8):
+        # the control is a BUTTON wrapping a SPAN with the gender text; the JS
+        # click on the button is what the page actually listens for
+        g = ev(ws, """(() => {
+          const w = %r.toLowerCase();
+          const btns = Array.from(document.querySelectorAll('button,[role=button]'));
+          const el = btns.find(b => (b.innerText || '').trim().toLowerCase() === w);
+          if (!el) return false;
+          el.scrollIntoView({block:'center'});
+          el.click();
+          return true;
+        })()""" % b_gender) is True
         if g:
             break
-        time.sleep(1.0)
+        time.sleep(0.8)
     if not g:
         try:
             _rep = ev(ws, """(() => {
@@ -942,7 +1078,31 @@ def main():
                     w32.pause("short")
                     w32.type_text(pwd)
                     w32.pause("short")
-                now = ev(ws, "document.getElementById('signup-v2-password').value.length")
+                now = ev(ws, "document.getElementById('signup-v2-password').value.length") or 0
+                if not now:
+                    # same problem as the username field: synthetic keys do not
+                    # reach this React input, so focus + insertText, then the
+                    # native setter as the last resort
+                    try:
+                        ev(ws, "(() => { const p = document.getElementById('signup-v2-password');"
+                               " if (p) { p.focus(); p.select && p.select(); } return true; })()")
+                        time.sleep(0.2)
+                        rpc(ws, "Input.insertText", {"text": pwd})
+                        time.sleep(0.3)
+                        now = ev(ws, "document.getElementById('signup-v2-password').value.length") or 0
+                    except Exception:
+                        pass
+                if not now:
+                    try:
+                        now = ev(ws, "(() => { const el = document.getElementById('signup-v2-password');"
+                                     " if (!el) return 0;"
+                                     " const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
+                                     " || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                                     " d.set.call(el, " + repr(pwd) + ");"
+                                     " el.dispatchEvent(new Event('input', {bubbles:true}));"
+                                     " return el.value.length; })()") or 0
+                    except Exception:
+                        pass
                 print(f"catch-up[{attempt}]: pw step -> field holds {now} chars")
                 rob = wait_cookie(6)
                 if rob:
@@ -1011,6 +1171,39 @@ def main():
                     print(f"  final button picked: {target.get('t')!r} at ({target['x']},{target['y']})")
                 else:
                     ok2 = os_click_btn("\\bcontinue\\b", submit=True)
+                if not ok2:
+                    # the submit button is often still aria-disabled while the
+                    # password field settles; retry a plain JS click for a few
+                    # seconds instead of giving up on the first miss
+                    for _w in range(12):
+                        ok2 = ev(ws, """(() => {
+                          const ok = /^(continue|sign ?up|create account|create)$/i;
+                          const el = Array.from(document.querySelectorAll('button,[role=button]'))
+                            .find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
+                                    && ok.test((b.innerText || '').trim()));
+                          if (!el) return false;
+                          el.scrollIntoView({block:'center'});
+                          el.click();
+                          return true;
+                        })()""") is True
+                        if ok2:
+                            break
+                        time.sleep(0.5)
+                    if ok2:
+                        print("  [dbg] final submit clicked via JS retry")
+                    else:
+                        try:
+                            _b = ev(ws, """JSON.stringify(Array.from(
+                              document.querySelectorAll('button,[role=button]'))
+                              .map(b => ({t: (b.innerText||'').trim().slice(0,24),
+                                          dis: b.disabled === true,
+                                          ad: b.getAttribute('aria-disabled') || '',
+                                          vis: (() => { const r = b.getBoundingClientRect();
+                                                        return r.width > 0 && r.height > 0; })()}))
+                              .filter(x => x.vis))""")
+                            print("  [dbg] buttons:", str(_b)[:600])
+                        except Exception:
+                            pass
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
                 _t_click = time.time()
                 rob, _ref = wait_cookie_checked(75, _t_click)
