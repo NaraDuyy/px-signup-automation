@@ -209,9 +209,9 @@ def classify(text):
         return "cdp_dead"
     if "px hold challenge up" in text:
         return "px_hold"
-    if "refusal screen detected: puzzle" in text:
+    if "refusal screen detected:" in text:
         return "refusal"
-    if "refusal screen detected: unknown_error" in text:
+    if "[sig] signup answered" in text:
         return "refusal"
     if "no answer" in text:
         return "no_answer"

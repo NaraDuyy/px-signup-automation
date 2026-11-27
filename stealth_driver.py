@@ -770,6 +770,53 @@ def main():
         print("  [px] still up after hold", flush=True)
         return False
 
+    def install_sig_hook():
+        """Record the status of the signup request from inside the page.
+
+        The signup POST's outcome is the difference between 'this attempt is
+        worth waiting for' and 'the server already said no'. Polling the DOM
+        cannot see it, and CDP event handling in blocking mode drops events, so
+        we wrap fetch/XHR once per page and keep the last few statuses.
+        """
+        try:
+            return ev(ws, """(() => {
+              if (window.__sigHooked) return 'already';
+              window.__sigHooked = true;
+              window.__sig = [];
+              const push = (u, s) => {
+                try { window.__sig.push({u: String(u).slice(0, 120), s: s}); } catch (e) {}
+              };
+              const of = window.fetch;
+              if (of) {
+                window.fetch = function (...a) {
+                  const u = (a[0] && a[0].url) ? a[0].url : a[0];
+                  return of.apply(this, a).then(r => { push(u, r.status); return r; })
+                                          .catch(e => { push(u, -1); throw e; });
+                };
+              }
+              const oo = XMLHttpRequest.prototype.open;
+              const os = XMLHttpRequest.prototype.send;
+              XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; return oo.apply(this, arguments); };
+              XMLHttpRequest.prototype.send = function () {
+                this.addEventListener('loadend', () => { try { push(this.__u, this.status); } catch (e) {} });
+                return os.apply(this, arguments);
+              };
+              return 'hooked';
+            })()""")
+        except Exception:
+            return None
+
+    def signup_status():
+        """Status of the most recent signup request seen in the page, or None."""
+        try:
+            r = ev(ws, """(() => {
+              const a = (window.__sig || []).filter(e => /signup/i.test(e.u));
+              return a.length ? JSON.stringify(a[a.length - 1]) : null;
+            })()""")
+            return json.loads(r) if r else None
+        except Exception:
+            return None
+
     def refusal_kind():
         """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
         try:
@@ -820,6 +867,18 @@ def main():
                 # input, so a 12 s press attempt is pure wasted window time.
                 # Abort at once and let the worker recycle the window.
                 return None, "px_hold"
+            # the page tells us the signup POST's verdict; a >=400 means the
+            # server already refused, so waiting the full window is pointless
+            _sig = signup_status()
+            if _sig:
+                try:
+                    _code = int(_sig.get("s") or 0)
+                except Exception:
+                    _code = 0
+                if _code >= 400:
+                    print(f"  [sig] signup answered {_code} -> "
+                          f"refused at +{time.time() - t0:.0f}s", flush=True)
+                    return None, "refused_%d" % _code
             _k = refusal_kind()
             if _k:
                 return None, _k
@@ -835,6 +894,7 @@ def main():
     classic = classic_hint if classic_hint is not None else ev(
         ws, "!!document.getElementById('signup-password')")
     print(f"build: {'classic' if classic else 'wizard'}")
+    install_sig_hook()   # capture the signup response status from here on
 
     def select_shown(sid):
         try:
@@ -1144,6 +1204,7 @@ def main():
         rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
         print("UA flipped to the Roblox app identity")
         w32.pause("short")
+        install_sig_hook()   # a reload may have replaced window.fetch
         if submit_rect:
             w32.click_at(submit_rect["x"], submit_rect["y"])
             ok = True
@@ -1302,6 +1363,7 @@ def main():
                 rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
                 print("UA flipped to the Roblox app identity")
                 w32.pause("short")
+                install_sig_hook()   # a reload may have replaced window.fetch
                 import json as _json
                 try:
                     cands = _json.loads(buttons)
