@@ -157,13 +157,20 @@ class Host:
             pcfg = _pc.load()
         except Exception as e:
             hlog(f"proxy_config error: {type(e).__name__}: {str(e)[:120]}")
+        extra = os.environ.get("WV2_EXTRA_ARGS", "").strip()
         if pcfg:
             opts.AdditionalBrowserArguments = (
                 f"--remote-debugging-port={PORT} "
                 f"--proxy-server={pcfg['host']}:{pcfg['port']}")
+            if extra:
+                opts.AdditionalBrowserArguments += " " + extra
+                hlog(f"extra args: {extra}")
             hlog(f"proxy set: {pcfg['host']} (proxy.txt)")
         else:
             opts.AdditionalBrowserArguments = f"--remote-debugging-port={PORT}"
+            if extra:
+                opts.AdditionalBrowserArguments += " " + extra
+                hlog(f"extra args: {extra}")
             hlog("DIRECT connection (no proxy)")
         self.env = CoreWebView2Environment.CreateAsync(
             None, USER_DATA, opts).GetAwaiter().GetResult()
