@@ -250,6 +250,17 @@ def run_attempt(slot, proxy, seed):
             pass
 
     dur = round(time.time() - t0, 1)
+    # keep the failing attempt's log: live_<slot>_drv.log is overwritten by the
+    # next attempt on this slot within ~90s, so the evidence for a cdp_dead /
+    # no_answer otherwise disappears before it can be read
+    if kind != "created":
+        try:
+            import shutil as _sh
+            fdir = HERE / "failures"
+            fdir.mkdir(exist_ok=True)
+            _sh.copyfile(drv_log, fdir / f"{int(time.time())}_{kind}_w{slot}.log")
+        except Exception:
+            pass
     with LOCK:
         STATS["attempts"] += 1
         STATS[kind] = STATS.get(kind, 0) + 1

@@ -154,12 +154,30 @@ def main():
         # a standing stock of mintable exits and publishes proxy.txt/proxy_good.txt.
         # Topping up here as well would overwrite that stock mid-cycle.
         # orphan sweep: a killed cycle can leave Edge running with no host, and
-        # those orphans block the next host from booting cleanly
+        # those orphans block the next host from booting cleanly.
+        # BUT this kills EVERY msedgewebview2 on the box, so while the CDP fleet
+        # is running it murders all live windows at once (measured: 1,671 of
+        # 1,778 cdp_dead events landed in clusters of >=3 within 10 s, many of
+        # exactly 10 -- the fleet's whole window count). Only sweep when the
+        # fleet is not up.
         try:
-            subprocess.run(["cmd", "/c", "taskkill /F /IM msedgewebview2.exe"],
-                           capture_output=True, timeout=60)
+            _q = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process | Where-Object { "
+                 "$_.CommandLine -match 'run_cdp_live' } | Measure-Object | "
+                 "Select-Object -ExpandProperty Count"],
+                capture_output=True, text=True, timeout=30)
+            _fleet = int((_q.stdout or "0").strip() or 0)
         except Exception:
-            pass
+            _fleet = 0
+        if _fleet:
+            print(f"orphan sweep skipped: CDP fleet is running ({_fleet} runner)")
+        else:
+            try:
+                subprocess.run(["cmd", "/c", "taskkill /F /IM msedgewebview2.exe"],
+                               capture_output=True, timeout=60)
+            except Exception:
+                pass
         ensure_pool()
         before = count_created()
         new = 0

@@ -259,8 +259,18 @@ def rpc(ws, method, params=None, timeout=60):
                     continue
         except RuntimeError:
             raise
-        except Exception:
-            # websocket died or timed out: re-attach and retry the call
+        except Exception as _e:
+            # websocket died or timed out: re-attach and retry the call.
+            # Log what actually failed -- a 60s timeout on a busy page is not
+            # the same thing as a dead engine, but both land here.
+            try:
+                _alive = bool(requests.get(f"http://127.0.0.1:{PORT}/json/list",
+                                           timeout=3).ok)
+            except Exception:
+                _alive = False
+            print(f"  [cdp] {method} failed ({type(_e).__name__}: "
+                  f"{str(_e)[:60]}) port_alive={_alive} attempt={attempt}",
+                  flush=True)
             if attempt >= 2:
                 raise SystemExit("CDP DEAD: engine gone, aborting run")
             time.sleep(1)
