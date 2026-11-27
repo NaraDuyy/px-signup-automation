@@ -1,11 +1,11 @@
 #!/bin/bash
 # Optimised Chrome launcher: shared Xvfb, memory-lean flags, per-window profile.
-# Usage: chrome_opt.sh <slot> <local_proxy_port> <cdp_port>
+# Usage: chrome_opt2.sh <slot> <local_proxy_port> <cdp_port>
 set -u
 SLOT=${1:-0}
 LPORT=${2:-8899}
 CDP=${3:-9300}
-DISP=99                      # ONE display shared by all windows
+DISP=99
 PROFILE=/tmp/opt_${SLOT}
 
 mkdir -p "$PROFILE"
@@ -28,6 +28,8 @@ google-chrome-stable \
   --disable-breakpad \
   --disable-crash-reporter \
   --disable-dev-shm-usage \
+  --use-gl=swiftshader \
+  --enable-unsafe-swiftshader \
   --disable-features=Translate,OptimizationHints,MediaRouter,InterestFeedContentSuggestions \
   --disable-domain-reliability \
   --metrics-recording-only \

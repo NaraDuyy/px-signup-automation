@@ -186,6 +186,56 @@ def _rpc_threaded(ws, method, params, timeout):
         pass
 
 
+
+
+def dismiss_passkey_x11():
+    """The passkey prompt on Linux is a native X11 dialog, so CDP cannot see it.
+    A single Escape to the focused window cancels it, which is what the user
+    does manually, and the signup continues."""
+    import subprocess
+    try:
+        env = dict(os.environ)
+        env.setdefault("DISPLAY", ":99")
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "Escape"],
+                       env=env, timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("  [dbg] sent Escape to the passkey dialog", flush=True)
+        return True
+    except Exception as e:
+        print(f"  [dbg] xdotool failed {type(e).__name__}", flush=True)
+        return False
+
+
+def dismiss_passkey_popup(our_title_hint=""):
+    """The passkey prompt opens as a SEPARATE browser window; cancelling it is
+    what lets the signup continue. Close any extra page target over the DevTools
+    HTTP API (that is the same as clicking Cancel)."""
+    import requests as _rq
+    try:
+        base = f"http://127.0.0.1:{PORT}"
+        targets = _rq.get(base + "/json/list", timeout=4).json()
+    except Exception:
+        return 0
+    closed = 0
+    for t in targets:
+        if t.get("type") not in ("page", "other"):
+            continue
+        url = (t.get("url") or "").lower()
+        title = (t.get("title") or "").lower()
+        ours = our_title_hint.lower() in title or "createaccount" in url
+        if ours:
+            continue
+        # anything else that appeared (about:blank popup, chrome:// settings, webauthn)
+        if url in ("", "about:blank") or "passkey" in url or "webauthn" in url            or "passkey" in title or "verify" in title:
+            try:
+                _rq.get(base + "/json/close/" + t["id"], timeout=4)
+                print(f"  [dbg] closed passkey window: {url[:48] or title[:32]}", flush=True)
+                closed += 1
+            except Exception:
+                pass
+    return closed
+
+
 def rpc(ws, method, params=None, timeout=60):
     global _msg_id, _WS
     if _WS is None:
@@ -1172,36 +1222,54 @@ def main():
                 else:
                     ok2 = os_click_btn("\\bcontinue\\b", submit=True)
                 if not ok2:
-                    # the submit button is often still aria-disabled while the
-                    # password field settles; retry a plain JS click for a few
-                    # seconds instead of giving up on the first miss
+                    # After the password step the page can show a PASSKEY prompt
+                    # instead of a Continue button: the visible buttons are then
+                    # disabled placeholders plus one unlabelled enabled control.
+                    # Dismiss the passkey offer, then click whatever remains.
                     for _w in range(12):
                         ok2 = ev(ws, """(() => {
-                          const ok = /^(continue|sign ?up|create account|create)$/i;
-                          const el = Array.from(document.querySelectorAll('button,[role=button]'))
-                            .find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
-                                    && ok.test((b.innerText || '').trim()));
-                          if (!el) return false;
-                          el.scrollIntoView({block:'center'});
-                          el.click();
-                          return true;
-                        })()""") is True
-                        if ok2:
+                          const vis = b => { const r = b.getBoundingClientRect();
+                                             return r.width > 0 && r.height > 0; };
+                          const btns = Array.from(document.querySelectorAll('button,[role=button]'))
+                                         .filter(b => !b.disabled && vis(b));
+                          const lbl = b => ((b.innerText || '') + ' ' +
+                                            (b.getAttribute('aria-label') || '')).trim();
+                          const skip = btns.find(b => /passkey|not now|skip|later|use password/i.test(lbl(b)));
+                          if (skip) { skip.click(); return 'skip'; }
+                          const cont = btns.find(b => /continue|sign ?up|next|create/i.test(lbl(b)));
+                          if (cont) { cont.click(); return 'continue'; }
+                          return 'none';
+                        })()""")
+                        if ok2 in ("skip", "continue"):
+                            print(f"  [dbg] passkey/submit handled: {ok2}")
+                            ok2 = True
                             break
-                        time.sleep(0.5)
-                    if ok2:
-                        print("  [dbg] final submit clicked via JS retry")
-                    else:
+                        # a passkey window may be blocking the submit: cancel it
+                        if dismiss_passkey_popup("roblox"):
+                            continue
+                        if _w % 3 == 2 and dismiss_passkey_x11():
+                            time.sleep(0.8)
+                        time.sleep(0.6)
+                    if ok2 is not True:
+                        ok2 = False
+                    if not ok2:
                         try:
-                            _b = ev(ws, """JSON.stringify(Array.from(
-                              document.querySelectorAll('button,[role=button]'))
-                              .map(b => ({t: (b.innerText||'').trim().slice(0,24),
-                                          dis: b.disabled === true,
-                                          ad: b.getAttribute('aria-disabled') || '',
-                                          vis: (() => { const r = b.getBoundingClientRect();
-                                                        return r.width > 0 && r.height > 0; })()}))
-                              .filter(x => x.vis))""")
-                            print("  [dbg] buttons:", str(_b)[:600])
+                            _b = ev(ws, """JSON.stringify({
+                              enabled: Array.from(document.querySelectorAll('button,[role=button]'))
+                                .filter(b => !b.disabled)
+                                .map(b => ((b.innerText||'').trim().slice(0,20) + '|' +
+                                           (b.getAttribute('aria-label')||'').slice(0,20))),
+                              iframes: Array.from(document.querySelectorAll('iframe')).map(f => ({
+                                src: (f.src || '').slice(0,60),
+                                w: Math.round(f.getBoundingClientRect().width),
+                                h: Math.round(f.getBoundingClientRect().height),
+                                reachable: (() => { try { return !!f.contentDocument; }
+                                                    catch (e) { return false; } })()
+                              })),
+                              shadowHosts: Array.from(document.querySelectorAll('*'))
+                                .filter(e => e.shadowRoot).map(e => e.tagName)
+                            })""")
+                            print("  [dbg] probe:", str(_b)[:700])
                         except Exception:
                             pass
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
