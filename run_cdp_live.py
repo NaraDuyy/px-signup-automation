@@ -226,7 +226,10 @@ def classify(text):
 
 def run_attempt(slot, proxy, seed):
     port = 9240 + slot
-    tag = f"wv2_live{slot}_{int(time.time() * 1000) % 10 ** 8}"
+    # One profile per slot, reused for every attempt. A timestamped tag created a
+    # fresh profile per attempt (3086 dirs / ~53 GB on a 80 GB guest, which filled
+    # the disk and killed every host launch until the dirs were deleted).
+    tag = f"wv2_live{slot}"
     profile = TEMP / tag
     profile.mkdir(parents=True, exist_ok=True)
     drv_log = HERE / f"live_{slot}_drv.log"
@@ -401,6 +404,17 @@ def main():
     except Exception:
         pass
     time.sleep(3)
+
+    # profiles are per-slot now; clear any left by a previous run so they cannot
+    # accumulate across restarts (nothing is running at this point)
+    try:
+        import shutil
+        for d in TEMP.glob("wv2_live*"):
+            if d.is_dir():
+                shutil.rmtree(d, ignore_errors=True)
+        print("stale wv2 profiles cleared", flush=True)
+    except Exception as e:
+        print(f"profile sweep skipped: {type(e).__name__}", flush=True)
 
     print(f"self-healing CDP fleet: {a.windows} independent window(s), "
           f"stagger {a.stagger:.0f}s — a dead window restarts alone", flush=True)
