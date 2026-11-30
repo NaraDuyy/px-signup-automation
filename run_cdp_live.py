@@ -157,7 +157,10 @@ def cpu_load():
         return _CPU_VAL[0]
     try:
         import psutil
-        val = psutil.cpu_percent(interval=None)
+        # interval=0.1 blocks for 100 ms but is accurate; interval=None returned
+        # a flat 100 on one host (real load 11%) which pinned the launch gate
+        # shut and stopped the fleet from spawning anything at all.
+        val = psutil.cpu_percent(interval=0.1)
     except Exception:
         val = 0.0
     _CPU_TS[0], _CPU_VAL[0] = now, val
