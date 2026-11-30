@@ -1,0 +1,62 @@
+# Review: High-Volume Browser Automation Service
+
+## 1. Which of (a)–(e) are genuinely expensive
+
+**(a) PowerShell CIM query per attempt — genuinely expensive, worst offender.**
+Each `Get-CimInstance Win32_Process` spins up a full PowerShell runtime (hundreds of ms to seconds of CPU just to start the engine, load modules, JIT), then enumerates *every* process on the box and string-matches command lines. At 44 slots cycling every 2–3 minutes you are launching this on the order of ~15–25 times/minute, each one a heavyweight process that also contends with WMI/CIM service overhead. This is probably your single largest avoidable CPU sink.
+
+**(c) typeperf subprocess per launch — expensive, same class of problem.**
+`typeperf -sc 1` has to initialize the PDH performance-counter subsystem and typically takes ~1 second wall time with real CPU cost per invocation. Called before every launch across 44 slots, it is the same "spawn a heavy process to answer a trivial question" anti-pattern as (a). Also note `-sc 1` with a single sample gives you a poor instantaneous reading anyway.
+
+**(b) os.walk over the profile per attempt — moderately expensive, death by a thousand files.**
+Chromium profiles contain thousands of small files. `os.walk` + `os.stat` on each is a large number of synchronous metadata syscalls, and on Windows filesystem metadata ops are slower than on Linux. Across 44 slots every attempt this adds up, and it is pure redundant work since you only act when size exceeds 300 MB — a threshold you almost never hit between wipes.
+
+**(d) Process churn — expensive, but it's partly structural.**
+Starting 2 Python interpreters plus WebView2 host/renderer processes every 2–3 minutes per slot means roughly 100+ process creations per minute. Process creation on Windows is genuinely costlier than on Linux (image loading, DLL resolution, Defender scanning despite exclusions). This is real cost, but unlike (a)–(c) it's doing actual work — the question is how much of it is avoidable (see below).
+
+**(e) Fixed 1s polling and fixed sleeps — mostly noise for CPU, but costs throughput.**
+A 1-second poll loop is trivial CPU. The real cost is latency: you waste up to ~1s per attempt waiting for DevTools that may have been ready in 150ms, and fixed in-driver sleeps inflate wall-clock time per record. This hurts throughput and effective CPU utilization per record, not raw CPU load.
+
+**Summary:** (a) and (c) are the clear expensive-and-wasteful items. (b) is expensive and wasteful. (d) is expensive but partly legitimate. (e) is CPU-noise but a throughput tax.
+
+## 2. Redundant work and architectural simplifications
+
+**Kill by PID, drop the CIM sweep entirely.** You already spawn the host and know its PID. Use a Windows Job Object: assign the host (and its children) to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and the whole process tree dies deterministically when you close the job handle — no `taskkill /F /T`, no CIM reconciliation sweep. This removes (a) completely and makes cleanup reliable, which is almost certainly *why* the CIM sweep exists (to catch orphans `taskkill` misses).
+
+**Replace typeperf with an in-process counter.** Read `\Processor(_Total)\% Processor Time` via PDH once in the long-lived supervisor and cache it, or just track your own in-flight-launch count and gate on that. You don't need a fresh subprocess per launch to know how busy the box is — the supervisor already knows how many slots are active.
+
+**Stop walking the profile; watch it cheaply.** Options in order of simplicity: (i) wipe on a counter (every N attempts) instead of measuring; (ii) check only the handful of directories that actually grow (Cache, Code Cache, GPUCache) rather than the whole tree; (iii) since you already clear cookies/state in-page, consider wiping on disk on a schedule and skip per-attempt measurement entirely.
+
+**Collapse the two Python processes into one.** The split between supervisor-thread and "driver" process buys you isolation but costs you an interpreter spawn per attempt. If the driver is just CDP-over-WebSocket work, it can run as a thread/async task in the supervisor, or at minimum as a persistent pool of driver processes you hand work to rather than spawn-per-attempt.
+
+**Reuse the browser host across attempts.** This is the big one. You already reuse the profile directory and clear state in-page. If state is cleared in-page, why kill and respawn the whole WebView2 host every attempt? Keep the host alive per slot, open a fresh tab/context (or clear via CDP `Storage.clearDataForOrigin` / `Network.clearBrowserCookies`) between attempts, and respawn only on crash or every N attempts for hygiene. This eliminates most of (d), most of the DevTools-polling wait in (e), and the whole kill/cleanup path per attempt.
+
+**Logging.** Truncate-and-rewrite per attempt is fine CPU-wise but fragile. Appending is cheaper and loses less on crash. Minor.
+
+## 3. Ranked CPU reductions by impact and effort
+
+1. **Eliminate the CIM sweep via Job Objects (a).** Highest impact, low-moderate effort. Kills a heavyweight PowerShell+WMI process per attempt and makes cleanup deterministic. Do this first.
+
+2. **Reuse the browser host per slot instead of respawn-per-attempt (d + e).** Highest structural impact, moderate-high effort and testing risk. Removes most process churn, most DevTools polling waits, and the whole per-attempt kill path. The biggest win if your state-clearing is actually clean between attempts.
+
+3. **Replace typeperf with a cached in-process counter (c).** High impact relative to effort — low effort. One process-spawn-per-launch gone.
+
+4. **Stop per-attempt os.walk; wipe on a counter or watch only cache dirs (b).** Moderate impact, low effort.
+
+5. **Merge/pool the driver process (d).** Moderate impact, moderate effort. Partly overlaps with #2 — if you keep the host alive, revisit whether the driver still needs to be a separate process at all.
+
+6. **Tune polling/sleeps to adaptive backoff (e).** Low CPU impact, improves throughput. Low effort. Do opportunistically.
+
+Note the top items are complementary: (a) and (c) are quick, decisive wins you can ship immediately; item #2 is the architectural change that reshapes the cost curve.
+
+## 4. What breaks first at 70–80 slots
+
+**The CPU gate deadlocks/thrashes you before anything else.** At 44 slots you're already at 68–72% and gating launches at 85%. The gate itself (typeperf spam) consumes CPU, and as you approach the ceiling more slots spend more time blocked in the gate spawning more typeperf processes — a positive feedback loop. You'll hit the 85% wall and effective concurrency will stop scaling well before 70 slots; throughput may *drop* as overhead grows faster than useful work.
+
+**Process-creation and image-load serialization.** Windows has contention points around process creation, loader locks, and Defender scanning (even with exclusions, kernel filter callbacks still run). At ~200 process creations/minute the kernel and antimalware filter driver become a bottleneck independent of raw CPU%.
+
+**RAM and handle pressure.** 44 WebView2 instances already; 70–80 means roughly double the browser processes. WebView2/Chromium is memory-hungry — 112 GB can go fast with 70+ browsers plus caches, and you risk paging, which collapses CPU efficiency. Watch handle counts and desktop heap / session resources too, which have ceilings unrelated to RAM/CPU.
+
+**Proxy probe and WMI/PDH subsystems.** The per-attempt HTTP proxy probe plus typeperf plus CIM queries all funnel through shared OS services (WinHTTP, PDH, WMI) that serialize and will become contended at higher fan-out.
+
+**Bottom line:** raising concurrency on the current design mostly multiplies the wasteful per-attempt overhead, so you'd hit the CPU gate and process-creation limits rather than gaining throughput. Fix items 1–4 first — especially killing the per-attempt PowerShell/typeperf spawns and keeping hosts alive — and the *same* hardware will likely run more effective concurrency at lower CPU than it does today.
