@@ -50,7 +50,7 @@ from Microsoft.Web.WebView2.Core import (CoreWebView2Environment,
 PORT = int(os.environ.get("WV2_PORT", "9225"))
 USER_DATA = os.environ.get("WV2_PROFILE",
                             os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or _HERE, "wv2_profile"))
-URL = "https://www.roblox.com/createaccount"
+URL = os.environ.get("WV2_START_URL", "https://www.roblox.com/createaccount")
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
           "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 "
           "RobloxNewBrowser Roblox/WinInetRobloxApp/0.747.0.7471481 "
@@ -128,6 +128,24 @@ def hlog(msg):
         pass
 
 
+def _dpi_aware():
+    """Make WinForms units and UIA rects both physical pixels, so a 620x460
+    window really is 620x460 and the challenge button stays on-screen."""
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+_dpi_aware()
+
+
 class Host:
     def __init__(self):
         self.form = WinForms.Form()
@@ -136,12 +154,27 @@ class Host:
         # aimed at one window lands on whichever window is on top.
         idx = max(0, PORT - 9225)
         self.form.StartPosition = WinForms.FormStartPosition.Manual
-        self.form.Size = Drawing.Size(620, 460)
-        self.form.Location = Drawing.Point(idx * 640, 40)
+        wa = WinForms.Screen.PrimaryScreen.WorkingArea
+        # DPI scaling is applied to this size, so keep it small enough that the
+        # PHYSICAL window still fits the desktop (otherwise UIA rects fall
+        # outside the screen and clicks cannot land).
+        w = min(620, max(360, wa.Width - 200))
+        h = min(460, max(280, wa.Height - 200))
+        self.form.Size = Drawing.Size(w, h)
+        # Keep every instance on the primary monitor: a large port offset used to
+        # push the window to x=3840, off-screen, where no click could land.
+        self.form.Location = Drawing.Point(40 + (idx % 2) * (w + 20), 40 + (idx // 2) * (h + 20))
         self.wv = WebView2()
         self.wv.Dock = WinForms.DockStyle.Fill
         self.form.Controls.Add(self.wv)
         self.form.Show()
+        if os.environ.get("WV2_TOPMOST") == "1":
+            try:
+                self.form.TopMost = True
+                self.form.Activate()
+                self.form.BringToFront()
+            except Exception:
+                pass
         self.env = None
         self.step = 0
         self.cookies_planted = False

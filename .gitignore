@@ -120,3 +120,18 @@ s30.txt
 *_host.log
 *_cookies*.txt
 *_acc*.txt
+
+# session / runtime artifacts
+.px_session
+.import_marker.json
+db_handed.json
+db_maturity.json
+bypass_result.txt
+bypass_at.jsonl
+zerofarm_state.json
+stats_rental.csv
+*_legacy_*.txt
+farmsync_hold.txt
+farmsync_all.txt
+zerofarm_skip.txt
+out/

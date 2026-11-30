@@ -139,12 +139,28 @@ def release_line(line, failed=False):
 
 
 def cpu_load():
-    """Busiest socket, 0-100. Two-socket guests starve on the hot one, so max."""
+    """Total CPU 0-100.
+
+    wmic reports LoadPercentage per socket, and on multi-socket boxes one socket
+    can report a flat 100 (17/72-thread hosts read "5" and "100" while idle).
+    max() therefore pinned this at 100 and wait_for_headroom() never released a
+    worker, so nothing was ever attempted. Prefer a _Total counter, and only use
+    wmic as a fallback with the mean rather than the max.
+    """
+    try:
+        out = subprocess.run(["typeperf", "\\Processor(_Total)\\% Processor Time",
+                              "-sc", "1"], capture_output=True, text=True, timeout=20).stdout
+        vals = re.findall(r'"([0-9.]+)"', out)
+        if vals:
+            return int(float(vals[-1]))
+    except Exception:
+        pass
     try:
         out = subprocess.run(["wmic", "cpu", "get", "LoadPercentage", "/format:list"],
                              capture_output=True, text=True, timeout=12).stdout
-        vals = [int(x.split("=")[1]) for x in out.splitlines() if x.startswith("LoadPercentage=")]
-        return max(vals) if vals else 0
+        vals = [int(x.split("=")[1]) for x in out.splitlines()
+                if x.startswith("LoadPercentage=")]
+        return int(sum(vals) / len(vals)) if vals else 0
     except Exception:
         return 0
 
@@ -188,7 +204,7 @@ def kill_slot(host_proc, profile):
         subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
-             + str(profile).replace("'", "") + "*' } | "
+             + (str(profile) + os.sep).replace("'", "") + "*' } | "
              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
             capture_output=True, timeout=45)
     except Exception:
@@ -229,7 +245,7 @@ def run_attempt(slot, proxy, seed):
     # One profile per slot, reused for every attempt. A timestamped tag created a
     # fresh profile per attempt (3086 dirs / ~53 GB on a 80 GB guest, which filled
     # the disk and killed every host launch until the dirs were deleted).
-    tag = f"wv2_live{slot}"
+    tag = f"wv2_live_{slot:02d}"
     profile = TEMP / tag
     profile.mkdir(parents=True, exist_ok=True)
     drv_log = HERE / f"live_{slot}_drv.log"
@@ -319,7 +335,7 @@ def run_attempt(slot, proxy, seed):
     return ok, kind
 
 
-def globalize_now(user, cookie, proxy):
+def globalize_now(user, pwd, cookie, proxy):
     """Globalize the account on the SAME exit that created it, immediately.
 
     A fresh .ROBLOSECURITY is IP-bound for its first minutes, so running it
@@ -337,10 +353,15 @@ def globalize_now(user, cookie, proxy):
         except Exception as e:
             new_cookie, stage = None, f"exc_{type(e).__name__}"
         if new_cookie:
-            with open(HERE / "bypass_result.txt", "a", encoding="utf-8") as f:
-                f.write(f"{user}:{new_cookie}\n")
-            with open(HERE / "bypass_at.jsonl", "a", encoding="utf-8") as f:
-                f.write(json.dumps({"user": user, "ts": time.time(), "src": "cdp-inline"}) + "\n")
+            # Spool the result instead of appending bypass_result.txt: a second
+            # writer plus the host's truncate caused "used by another process".
+            try:
+                sp = HERE / "out"
+                sp.mkdir(exist_ok=True)
+                (sp / f"g_{user}_{int(time.time() * 1000)}.txt").write_text(
+                    f"G|{user}|{pwd}|{new_cookie}\n", encoding="utf-8")
+            except Exception:
+                pass
             print(f"  globalize: {user} ok (same exit, attempt {attempt+1})", flush=True)
             return True
         print(f"  globalize: {user} stage={stage} (attempt {attempt+1})", flush=True)
@@ -367,13 +388,25 @@ def worker(slot, stagger, windows):
         finally:
             failed = kind == "proxy_dead"
             if ok:
-                # created.txt line is  user:password:cookie
+                # newest spooled account (one file per account, written by the
+                # driver) — reading created.txt raced with the host's pull+clear
                 try:
-                    last = (HERE / "created.txt").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1]
-                    user, _pwd, cookie = last.split(":", 2)
-                    globalize_now(user.strip(), cookie.strip(), proxy)
+                    spool = HERE / "out"
+                    files = sorted((p for p in spool.glob("*.txt")
+                                    if not p.name.startswith("g_")),
+                                   key=lambda p: p.stat().st_mtime, reverse=True)
+                    last = files[0].read_text(encoding="utf-8", errors="replace").strip()
+                    if last.startswith("C|"):
+                        _, _u, _p, _c = last.split("|", 3)
+                    else:
+                        _u, _p, _c = last.split(":", 2)
+                    ok_g = globalize_now(_u.strip(), _p.strip(), _c.strip(), proxy)
+                    # only drop the spool file when a G record exists: on a
+                    # failed globalize the account must still reach the host
+                    if ok_g:
+                        files[0].unlink(missing_ok=True)
                 except Exception as e:
-                    print(f"  globalize: cannot read created.txt ({type(e).__name__})", flush=True)
+                    print(f"  globalize: cannot read spool ({type(e).__name__})", flush=True)
             release_line(proxy, failed)
         # short, jittered breather for THIS slot only
         time.sleep(random.uniform(2, 6))

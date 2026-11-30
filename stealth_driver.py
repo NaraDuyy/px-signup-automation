@@ -914,8 +914,22 @@ def main():
     def save_account(rob):
         print("\n.ROBLOSECURITY PRESENT -- ACCOUNT CREATED")
         open("rob_cookie.txt", "w").write(rob)
-        with open("created.txt", "a", encoding="utf-8") as f:
-            f.write(f"{user}:{pwd}:{rob}\n")   # raw cookie, no prefix
+        line = f"{user}:{pwd}:{rob}"          # raw cookie, no prefix
+        if __import__("os").environ.get("KEEP_CREATED", "0") == "1":
+            with open("created.txt", "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        # Spool one file per account. The local host pulls these and deletes
+        # them, so a rented box never keeps a readable backlog; the file is
+        # closed immediately, so a concurrent pull cannot hit a lock.
+        try:
+            import os as _os, time as _t
+            _sp = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "out")
+            _os.makedirs(_sp, exist_ok=True)
+            _fn = _os.path.join(_sp, f"{user}_{int(_t.time() * 1000)}.txt")
+            with open(_fn, "w", encoding="utf-8") as _f:
+                _f.write(f"C|{user}|{pwd}|{rob}\n")
+        except Exception:
+            pass
         print(f"saved {user} to created.txt")
 
     classic = classic_hint if classic_hint is not None else ev(

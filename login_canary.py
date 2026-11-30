@@ -62,9 +62,10 @@ def wait_for(expr, seconds, label):
 
 def connect():
     global _WS
-    for _ in range(60):
+    for _ in range(180):
         try:
-            targets = requests.get(f"http://127.0.0.1:{PORT}/json/list", timeout=3).json()
+            targets = requests.get(f"http://127.0.0.1:{PORT}/json/list", timeout=3,
+                                   proxies={"http": None, "https": None}).json()
             page = next(t for t in targets if t.get("type") == "page")
             _WS = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=15)
             return True
@@ -160,12 +161,13 @@ def login_one(user, pwd):
 
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    src = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else (HERE / "created.txt")
     done = set()
-    lr = HERE / "login_result.txt"
+    lr = HERE / (f"login_result_{src.stem}.txt" if len(sys.argv) > 2 else "login_result.txt")
     if lr.exists():
         done = {l.split(":", 1)[0] for l in lr.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()}
     accts = []
-    for line in (HERE / "created.txt").read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in (src if src.is_absolute() else HERE / src).read_text(encoding="utf-8", errors="replace").splitlines():
         p = line.split(":", 2)
         if len(p) == 3 and "_|WARNING:" in p[2] and p[0] not in done:
             accts.append(p)

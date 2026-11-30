@@ -40,6 +40,34 @@ def exe_path():
     return c[0]
 
 
+WVC = (pathlib.Path(os.environ["LOCALAPPDATA"])
+       / "Roblox/UniversalApp/WebView2/EBWebView/Default/Network/Cookies")
+
+
+def alive(ck):
+    """One cheap call: a 401 cookie can never mint a ticket, so skip it."""
+    try:
+        r = requests.get("https://users.roblox.com/v1/users/authenticated",
+                         headers={"Cookie": ".ROBLOSECURITY=" + ck, "User-Agent": UA},
+                         timeout=15, proxies={"http": None, "https": None})
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def clear_px():
+    """Stale _px3/_pxvid/pxcts stop the challenge widget from rendering a button."""
+    try:
+        import sqlite3
+        con = sqlite3.connect(str(WVC), timeout=10)
+        n = con.execute("DELETE FROM cookies WHERE host_key='.roblox.com' "
+                        "AND name IN ('_px3','_pxvid','pxcts')").rowcount
+        con.commit(); con.close()
+        return n
+    except Exception as e:
+        return f"err_{type(e).__name__}"
+
+
 def newest_player_log():
     f = [x for x in LOGS.glob("*_Player_*.log") if "Installer" not in x.name]
     f.sort(key=lambda p: p.stat().st_mtime, reverse=True)
@@ -124,7 +152,12 @@ def main():
     passed, failed = [], []
     for line in accs:
         user, pwd, ck = line.split(":", 2)
+        if not alive(ck):
+            print(f"{user[:16]:17s} dead cookie -> skipped", flush=True)
+            failed.append((user, "dead_cookie"))
+            continue
         kill_client(); time.sleep(2)
+        clear_px()
         p, why = launch(ck)
         if not p:
             print(f"{user[:16]:17s} {why}", flush=True)
