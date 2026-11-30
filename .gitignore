@@ -135,3 +135,23 @@ farmsync_hold.txt
 farmsync_all.txt
 zerofarm_skip.txt
 out/
+
+# runtime data and credentials: never commit
+*.txt
+*.jsonl
+*.jsonl.*
+*.csv
+*.db
+*.zip
+*.log
+*.crash_backup_*
+client_out*
+cookies_copy*
+spool_*
+rob_cookie.txt
+edge_hold_*/
+edge_full_*/
+__pycache__/
+*.pyc
+*.pma
+zf_users_cache.json
