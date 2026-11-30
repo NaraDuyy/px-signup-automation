@@ -9,7 +9,16 @@ $hosts = @("100.78.45.10", "100.115.116.16")
 $scp = "C:\Windows\System32\OpenSSH\scp.exe"
 $ssh = "C:\Windows\System32\OpenSSH\ssh.exe"
 $opt = @("-q", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL",
-         "-o", "ConnectTimeout=15", "-i", $key)
+         "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10",
+         "-o", "ServerAliveCountMax=2", "-o", "ConnectionAttempts=2", "-i", $key)
+
+# A single hung ssh/scp used to leave this task in "Running" forever, and
+# schtasks then refuses to start a new instance -- the drain stopped silently
+# for the rest of the evening. Kill any earlier instance before working.
+$self = $PID
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+    Where-Object { $_.CommandLine -like "*rental_sync_zip*" -and $_.ProcessId -ne $self } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 function L($m) { "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) $m" | Add-Content -Path $log }
 
