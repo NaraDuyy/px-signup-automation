@@ -39,6 +39,11 @@ from px_solver import load_env, solve_px
 
 load_env()
 
+# 75s sat well past the point where a success answers: on live data
+# successful attempts answer at p99 ~= 51s after the submit click, and every
+# no_answer failure was paying the full 75s. 60s keeps ~1% of the tail and
+# hands ~15-20s of slot time back on every failed attempt.
+SUBMIT_WAIT = int(__import__('os').environ.get('SUBMIT_WAIT', '60'))
 PORT = int(os.environ.get("WV2_PORT", "9225"))
 DRIVER_VERSION = "stealth-1 " + "2026-11-18 d"   # printed on start so a log proves which code ran
 URL = "https://www.roblox.com/createaccount"
@@ -1253,7 +1258,7 @@ def main():
             ok = os_click_btn("sign\\s*up", submit=True)
         print(f"Sign Up -> OS click: {ok}")
         _t_click = time.time()
-        rob, _ref = wait_cookie_checked(75, _t_click)
+        rob, _ref = wait_cookie_checked(SUBMIT_WAIT, _t_click)
         if rob:
             save_account(rob)
             return 0
@@ -1509,7 +1514,7 @@ def main():
                             pass
                 print(f"catch-up[{attempt}]: final Continue -> OS click: {ok2}")
                 _t_click = time.time()
-                rob, _ref = wait_cookie_checked(75, _t_click)
+                rob, _ref = wait_cookie_checked(SUBMIT_WAIT, _t_click)
                 if rob:
                     save_account(rob)
                     return 0

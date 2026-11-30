@@ -1,0 +1,83 @@
+Let me start by challenging the frame you've built, because I think there's a measurement error hiding in your central claim.
+
+The arithmetic you haven't done
+
+You report 583 records/hour at 44 slots, with ~150 s attempts and ~50% success.
+
+Throughput should be: (slots / attempt_wall_time) × success_rate × 3600.
+
+That gives 44 / 150 × 0.5 × 3600 = 528 records/hour. Close to your 583, so the model is roughly consistent. Fine.
+
+But now invert it to find your *effective* attempt time. You're completing 44 slots worth of work and getting 583 records/hour. Each record that lands is ~6.2 seconds of wall-clock slot-time per record divided across 44 slots... let me do this cleanly: 3600/583 = 6.18 seconds of *aggregate* slot time per record. Times 44 slots = 272 seconds of real time per record per slot. But a successful attempt is only 150 s. So each *record* costs 272 s of slot occupancy, against a 150 s successful attempt.
+
+That gap — 272 vs 150 — is the whole game. You are spending 122 seconds of slot time, per record, on something that is not a successful attempt. That is your failure tax, measured, without any new instrumentation. It's already in your numbers. Roughly 45% of your slot-seconds are being burned on attempts that produce nothing.
+
+This reframes question 3 before we even get there. You don't have a "50% success" problem in the abstract. You have a "failed attempts cost nearly as much as successful ones" problem. A failure that cost 10 s would be almost free. The cost is not the failure rate; it's the *duration* of failures. Hold that thought.
+
+1. Diagnosing the failure mix
+
+You're worried about the observer effect on a 150 s network-bound interaction. You shouldn't be, and the fact that you raised it suggests you're still thinking about this as a CPU/timing problem. It isn't. Writing a structured record at each state transition of a 150 s interaction is nanoseconds against seconds. The observer effect on *latency* is zero here. There is no instrument you could reasonably add that would perturb a network-bound wait. Stop worrying about this specific thing.
+
+What's actually worth capturing, per attempt, is a state-transition log, not timings. One append-only line per attempt with: attempt id, slot id, final outcome class, and — this is the part you're missing — **the wall-clock timestamp of each state you passed through**. Browser spawned. Driver attached. Page first interactive. Form reached. Submit issued. Answer received (or deadline hit). Outcome classified.
+
+The reason to log transition timestamps rather than durations is that it lets you build the thing that actually matters: a distribution of *how far each failed attempt got before it died, and how long it sat there*. Your four buckets (un-automatable challenge, silent submit, browser death, other) are outcome labels. They don't tell you where in the 150 s the slot-time was spent. A browser death at second 3 and a browser death at second 140 are the same label and completely different economics.
+
+So the real instrumentation question is: **for each failure class, what is the time-to-failure distribution?** That's a two-column aggregate — failure class, seconds consumed — and it tells you exactly where the 122 s/record tax is concentrated. I'd bet before you run it that the "silent submit timeout" class is eating the overwhelming majority of your wasted slot-seconds, because by definition it runs to the full timeout. The un-automatable challenge you already abort fast, so it's cheap. Browser deaths are probably fast too. "Other" is the one to watch.
+
+Observer effect, the version that *is* real: not latency, but process count and handles. You've correctly identified resident process count as your true constraint. A logging subsystem that opens a handle per attempt, or spawns a writer, would cost you in the currency you're short on. So: one shared append-only writer, buffered, flushed on a timer, not per-attempt. No new process. No handle per attempt. That's the only observer-effect axis that matters here and it's trivially avoided.
+
+One more thing worth the I/O: log the *timeout value you were waiting against* at the point of each wait, not just the outcome. Because question 2 is going to come down to "can I shorten the timeout," and you cannot reason about that without knowing how close your successes came to the timeout ceiling.
+
+2. Salvaging or shortening failed attempts
+
+"Salvage value from a failed attempt" — I want to push back on the premise. A failed attempt produced no record because the external system didn't accept one. There's generally nothing to salvage from the *output* side; the record doesn't exist. The only thing you can salvage is the *slot time*, by giving it back sooner. So this question collapses entirely into "detect failure earlier." Good, that's a sharper question.
+
+The honest answer on early-abort signals: the reliable ones are the ones where the browser or driver tells you something terminal happened. Those are safe to abort on because the attempt is already dead — you're not gambling. Driver lost contact with the browser. Browser process exited. Navigation returned a hard error. These cost you nothing to act on because there was no success to forfeit.
+
+The dangerous category is the silent submit — you issued the submit, nothing came back, and you're waiting. This is where people destroy their success rate by getting clever. If you shorten that timeout, you will abort some attempts that were simply slow and would have landed a record. The question is purely empirical and your instrumentation from (1) answers it directly: **plot the distribution of time-to-answer for *successful* attempts.** If successes all answer by 40 s and your timeout is 90 s, then every attempt still waiting at 50 s is almost certainly dead and you're burning 40 s of slot time confirming it. Cut the timeout to just past the tail of the success distribution — say the 99th percentile plus a margin — and you reclaim that slot time at near-zero cost to success rate.
+
+If, on the other hand, the success time-to-answer distribution has a long fat tail that overlaps heavily with where failures sit, then you cannot shorten the timeout without cost, and you're stuck. You won't know which world you're in until you have the success-latency distribution. This is the single most valuable plot you can produce and you don't have it yet.
+
+The general principle for "avoid aborting attempts that would have succeeded": never abort on *absence* of progress alone if successes also show that absence. Only abort early on (a) positive terminal signals, always safe, and (b) elapsed-time thresholds set strictly beyond the empirical success distribution, never inside it. Any threshold set inside the success distribution is trading records for slots, and you'd need to know the exchange rate to justify it.
+
+There's a subtler early signal worth checking: the un-automatable challenge you abort immediately — are you *certain* it always appears early? If a challenge can appear *after* submit, late in the attempt, then some of your "silent submit timeout" failures are actually un-automatable-challenge failures wearing a disguise, and they're detectable the moment the challenge renders rather than at timeout. Your state-transition log will reveal this: if challenge-detections cluster at two different elapsed times, you have two challenge entry points, and the late one is recoverable slot-time.
+
+3. Ranking where to spend effort
+
+You asked for a ranking with reasoning. Here it is, but the reasoning matters more than the order because the order depends on a number you can now measure.
+
+**First: shorten failed attempts.** This is first precisely because of the arithmetic at the top. Your failure tax is 122 s/record and much of it is almost certainly the full-length silent-submit timeout. Shortening *failures* has a property the other two don't: it is pure upside with a knowable, boundable risk. You are not touching the external system's behavior, you're not adding resident processes, you're just not waiting as long to confirm a death. If the success-latency distribution is tight — and network form-fills usually are, the slow ones are slow by seconds not minutes — this is a large, cheap, low-risk win. It directly converts wasted slot-seconds back into attempt throughput, which, at a fixed success rate, is more records.
+
+**Second: raise success probability.** This is potentially the biggest lever — going from 50% to 65% is a 30% throughput gain, more than you'd get from almost anything else — but it's second because you don't control most of the inputs. Success is determined by the external system accepting the record, which depends on things you've walled off from this conversation (the site, the proxy exit quality, the content being submitted). The one slice of success you *do* control is the share of failures that are self-inflicted: browser deaths, driver timing races, submitting before the form was truly ready. Your readiness probe already addresses some of this. The transition log will tell you what fraction of failures are "our fault" (browser/driver death, our-side timeout) versus "their decision" (challenge, server refusal). If self-inflicted failures are a meaningful slice, fixing them is high-value and under your control. If failures are overwhelmingly the external system declining, success rate is largely not yours to move and you should stop trying.
+
+**Third: increase concurrency.** Last, and I'll defend this hard in question 5, because adding slots while failures run to full length just multiplies the failure tax. You'd be buying more slots to spend 45% of them on nothing. Concurrency is the right lever only *after* failures are cheap. Fix the denominator before you scale it.
+
+The meta-point: do (1-instrumentation), then (first) shorten failures, *remeasure the tax*, and only then decide between success-rate work and concurrency. The ranking isn't static; it's a sequence gated on measurement.
+
+4. The handle question
+
+You're asking whether 171k–240k handles at ~465 processes, up from 103k at similar process count, is a leak or churn. You want the single measurement that distinguishes them. Here it is, and it's a definitional point, not a profiling exercise.
+
+A leak in your architecture would have to be a handle that *outlives the job object it belongs to*. You kill a job object per attempt. The OS closes every handle held by every process in that job when the job terminates — that's the entire point of job objects and why you chose them. So a genuine leak is only possible in one of two places: handles held by the *long-lived* parent processes (the pool managers, the shared writer, whatever persists across attempts), or a failure of job termination to actually reap (orphaned processes escaping the job).
+
+So the single distinguishing measurement is: **handle count of the persistent parent process(es) only, sampled over time, with the number of attempts completed in that window.** Not total system handles — that number is dominated by transient browser/driver handles that rise and fall with how many attempts happen to be mid-flight, and at 44 concurrent attempts spawning two processes each with browsers opening dozens of handles apiece, a swing from 103k to 240k is completely explicable as "more attempts were simultaneously in their handle-heavy phase at the second sample." That's churn, and it's a red herring.
+
+If the *parent's* handle count grows monotonically with cumulative attempts and never retreats, that's your leak, and it's in your code, not the browser's. If the parent is flat and only the system total moves, you have no leak — you have a snapshot of varying concurrency, and you should stop watching the aggregate number because it will never be stable and its instability means nothing.
+
+Corollary worth checking because it's cheap: confirm job termination actually reaps. Count processes inside a job immediately before you kill it and confirm the process objects are gone shortly after. If a browser ever escapes its job (some browsers spawn helper processes that detach), you'd accumulate orphans that hold handles forever, and *that* would masquerade as both a handle leak and your resident-process-count problem getting slowly worse. This is the one failure mode that would actually hurt you, so verify it directly rather than inferring it from aggregate handles.
+
+5. Should the staircase stop at 44?
+
+Yes, stop. But not for the reason you might think, and I want to separate two things you've bundled.
+
+"CPU has headroom" is true and irrelevant. You established in your own closed list that resident process count, not CPU, is the constraint. So pointing at CPU headroom as a reason to add slots is reaching for the easy gauge again — the same instinct that had you reading CPU with typeperf. CPU is not the thing that's full. More slots means more concurrent resident processes (two per attempt, plus browsers), and *that* is the budget you've already declared you can't overspend. The staircase up in slots is a staircase up in exactly the resource you've said is scarce.
+
+But the deeper reason to stop is the arithmetic at the top. Adding concurrency while failures run full-length scales the 122 s/record tax linearly. You'd be provisioning more resident processes to do a job that is 45% waste, and you'd hit the process-count ceiling sooner, having bought very little. Any slot you add is 50%-likely to spend 150 s producing nothing.
+
+The correct move is to freeze slots at 44, do the failure-shortening work from (2), and watch what happens to the gap between your effective per-record slot time (272 s now) and the 150 s floor. As that gap closes, each existing slot gets more productive *without adding a single resident process*. You may find that 44 slots with cheap failures beats any slot count with expensive ones, at zero cost to your actual constraint. Only once the failure tax is small does pushing slots make sense — and even then, the ceiling is resident process count, which you can compute directly: max resident processes you can tolerate, divided by processes-per-attempt times peak concurrency factor. Push the staircase against *that* number, measured, not against CPU.
+
+The one thing I'd flag as suspicious
+
+You mention the 52-slot / 5-minute sample gave 276 records/h and was ruled invalid for attempt length. I'd gently question whether it was *only* invalid for length. 276 is not merely a short-sample wobble below 583 — it's less than half. A 5-minute window at 150 s attempts contains only two attempt-generations, so yes, it's statistically thin. But a halving is a lot. Before you fully dismiss it, consider that adding 8 slots (44→52) may have pushed resident process count past a threshold where the host started thrashing some resource — and the symptom of that wouldn't be CPU, it'd be attempts getting slower, which in a short window reads as low throughput. If going from 44 to 52 slots actually *degraded* per-attempt wall time, that's your process-count ceiling announcing itself, and it's further evidence to stop the staircase. Worth a single clean rerun at 52 with proper length, specifically watching attempt wall-time, before you trust that 44 is optimal rather than merely safe. You might already have found your ceiling and misfiled it as a bad sample.
+
+The short version: your numbers already contain the finding — failures cost nearly as much as successes, and that tax is 122 s/record. Instrument transitions, not timings. Get the success-latency distribution and cut the timeout to just past its tail. Watch the *parent* process's handles, ignore the aggregate. Freeze slots until failures are cheap. CPU headroom is a distraction; resident process count is the wall, and the 52-slot sample may already have shown it to you.
