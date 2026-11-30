@@ -138,31 +138,30 @@ def release_line(line, failed=False):
 
 
 
-def cpu_load():
-    """Total CPU 0-100.
+_CPU_TS = [0.0]
+_CPU_VAL = [0.0]
+_ATTEMPTS = {}
 
-    wmic reports LoadPercentage per socket, and on multi-socket boxes one socket
-    can report a flat 100 (17/72-thread hosts read "5" and "100" while idle).
-    max() therefore pinned this at 100 and wait_for_headroom() never released a
-    worker, so nothing was ever attempted. Prefer a _Total counter, and only use
-    wmic as a fallback with the mean rather than the max.
+
+def cpu_load():
+    """Total CPU 0-100, read in-process.
+
+    This used to spawn `typeperf -sc 1` on every launch decision: a heavyweight
+    process creation (PDH init, ~1 s) at 44 slots, which itself added CPU and
+    made the headroom gate thrash near the ceiling. psutil reads the same
+    counter in-process; the value is cached for 5 s so a burst of slots asking
+    at once costs one read.
     """
+    now = time.time()
+    if now - _CPU_TS[0] < 5:
+        return _CPU_VAL[0]
     try:
-        out = subprocess.run(["typeperf", "\\Processor(_Total)\\% Processor Time",
-                              "-sc", "1"], capture_output=True, text=True, timeout=20).stdout
-        vals = re.findall(r'"([0-9.]+)"', out)
-        if vals:
-            return int(float(vals[-1]))
+        import psutil
+        val = psutil.cpu_percent(interval=None)
     except Exception:
-        pass
-    try:
-        out = subprocess.run(["wmic", "cpu", "get", "LoadPercentage", "/format:list"],
-                             capture_output=True, text=True, timeout=12).stdout
-        vals = [int(x.split("=")[1]) for x in out.splitlines()
-                if x.startswith("LoadPercentage=")]
-        return int(sum(vals) / len(vals)) if vals else 0
-    except Exception:
-        return 0
+        val = 0.0
+    _CPU_TS[0], _CPU_VAL[0] = now, val
+    return val
 
 
 def wait_for_headroom(limit=None):
@@ -192,21 +191,84 @@ def clean_env(extra):
     return env
 
 
-def kill_slot(host_proc, profile):
-    """Reap only this slot: its host process and WebView2 procs using its profile."""
+def _make_job():
+    """A Windows job object that kills its whole tree when the handle closes.
+
+    This replaces the per-attempt `Get-CimInstance Win32_Process | Where-Object
+    CommandLine -like ...` sweep: that spawned a full PowerShell runtime, JIT and
+    all, and enumerated every process on the box — the single largest avoidable
+    CPU sink we had (44 slots cycling every 2-3 min).
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [("ReadOperationCount", ctypes.c_ulonglong),
+                        ("WriteOperationCount", ctypes.c_ulonglong),
+                        ("OtherOperationCount", ctypes.c_ulonglong),
+                        ("ReadTransferCount", ctypes.c_ulonglong),
+                        ("WriteTransferCount", ctypes.c_ulonglong),
+                        ("OtherTransferCount", ctypes.c_ulonglong)]
+
+        class BASIC_LIMIT(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+                        ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER),
+                        ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t),
+                        ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class EXT_LIMIT(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", BASIC_LIMIT),
+                        ("IoInfo", IO_COUNTERS),
+                        ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = ctypes.c_void_p
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = EXT_LIMIT()
+        info.BasicLimitInformation.LimitFlags = 0x2000   # KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(ctypes.c_void_p(job), 9,
+                                    ctypes.byref(info), ctypes.sizeof(info))
+        return job
+    except Exception:
+        return None
+
+
+def _assign_job(job, proc):
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        return bool(k32.AssignProcessToJobObject(ctypes.c_void_p(job),
+                                                 ctypes.c_void_p(int(proc._handle))))
+    except Exception:
+        return False
+
+
+def kill_slot(host_proc, job=None):
+    """Reap this slot's whole process tree. Job object first, taskkill second."""
+    if job:
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.TerminateJobObject(ctypes.c_void_p(job), 1)
+            k32.CloseHandle(ctypes.c_void_p(job))
+            return
+        except Exception:
+            pass
     try:
         if host_proc is not None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(host_proc.pid)],
                            capture_output=True, timeout=30)
-    except Exception:
-        pass
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
-             + (str(profile) + os.sep).replace("'", "") + "*' } | "
-             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
-            capture_output=True, timeout=45)
     except Exception:
         pass
 
@@ -261,6 +323,9 @@ def run_attempt(slot, proxy, seed):
                        "WV2_PROXY": proxy}),
         stdout=open(HERE / f"live_{slot}_host.log", "w"), stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    job = _make_job()
+    if job and not _assign_job(job, host):
+        job = None
 
     kind, user, text = "other", "", ""
     ok = False
@@ -289,25 +354,14 @@ def run_attempt(slot, proxy, seed):
         if kind != "host_gone":
             kind = classify(text)
     finally:
-        kill_slot(host, profile)
-        # Keep the profile between attempts: deleting and recreating it every
-        # ~100s was the single biggest CPU cost we measured (100% CPU with zero
-        # browsers running -- profile writes plus Defender re-scanning them).
-        # Cookies/storage are cleared by the driver instead (WV2_CLEAR_STATE),
-        # and the directory is wiped only when it grows past the cap.
-        try:
-            total = 0
-            for root, _dirs, files in os.walk(profile):
-                for fn in files:
-                    try:
-                        total += os.path.getsize(os.path.join(root, fn))
-                    except OSError:
-                        pass
-            if total > 300 * 1024 * 1024:
-                import shutil
-                shutil.rmtree(profile, ignore_errors=True)
-        except Exception:
-            pass
+        kill_slot(host, job)
+        # Wipe by attempt count instead of measuring: os.walk over a Chromium
+        # profile is thousands of stat() calls every attempt, for a 300 MB
+        # threshold that is almost never crossed between wipes.
+        _ATTEMPTS[slot] = _ATTEMPTS.get(slot, 0) + 1
+        if _ATTEMPTS[slot] % 25 == 0:
+            import shutil as _sh2
+            _sh2.rmtree(profile, ignore_errors=True)
 
     dur = round(time.time() - t0, 1)
     # keep the failing attempt's log: live_<slot>_drv.log is overwritten by the
