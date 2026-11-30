@@ -330,15 +330,22 @@ def run_attempt(slot, proxy, seed):
     kind, user, text = "other", "", ""
     ok = False
     try:
-        for _ in range(60):
+        # Adaptive readiness probe: a warm host is usually up in ~150 ms, so a
+        # fixed 1 s poll wasted up to a second per attempt (pure latency, no
+        # work behind it) and cost 44 wakeups/s across the fleet. Bounded first
+        # probe, geometric growth, 1 s ceiling, hard 30 s give-up.
+        delay = 0.05
+        deadline = time.time() + 30
+        while True:
             if STOP.is_set():
                 raise RuntimeError("stopping")
-            time.sleep(1)
             if cdp_alive(port):
                 break
-        else:
-            kind = "host_gone"
-            raise RuntimeError("host did not boot")
+            if time.time() >= deadline:
+                kind = "host_gone"
+                raise RuntimeError("host did not boot")
+            time.sleep(delay)
+            delay = min(delay * 2, 1.0)
         with open(drv_log, "w") as fh:
             subprocess.run([PY, "-u", "stealth_driver.py"], cwd=str(HERE),
                            stdout=fh, stderr=subprocess.STDOUT, timeout=900,
