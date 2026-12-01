@@ -14,6 +14,9 @@ import os
 import shutil
 import subprocess
 import sys
+
+CREATE_NO_WINDOW = 0x08000000
+import sys
 import tempfile
 import time
 import zipfile
@@ -29,6 +32,15 @@ HOSTS = ["100.78.45.10", "100.115.116.16"]
 LOG = os.path.join(REPO, "rental_sync.log")
 
 
+def say(msg):
+    """print() only when a console exists (pythonw sets sys.stdout to None)."""
+    try:
+        if sys.stdout:
+            print(msg, flush=True)
+    except Exception:
+        pass
+
+
 def log(msg):
     with open(LOG, "a", encoding="utf-8") as fh:
         fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}\n")
@@ -37,7 +49,7 @@ def log(msg):
 def run(cmd, timeout):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL)
+                           stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired:
         return -9, "TIMEOUT"
@@ -114,7 +126,7 @@ def main():
                 alive = age < 300
             stale = (not alive) or age > 600
         if not stale:
-            print("lock held, skipping")
+            log("lock held, skipping"); say("lock held, skipping")
             return
         with open(lock, "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
@@ -159,7 +171,7 @@ def _drain_all():
 
     log(f"py transfer files={n_files} created={n_created} globalized={n_glob}"
         + (" " + " ".join(notes) if notes else ""))
-    print(f"files={n_files} created={n_created} globalized={n_glob} " + " ".join(notes))
+    say(f"files={n_files} created={n_created} globalized={n_glob} " + " ".join(notes))
 
 
 if __name__ == "__main__":
