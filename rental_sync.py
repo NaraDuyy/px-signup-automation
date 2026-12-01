@@ -36,7 +36,8 @@ def log(msg):
 
 def run(cmd, timeout):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired:
         return -9, "TIMEOUT"
@@ -47,7 +48,7 @@ def run(cmd, timeout):
 def drain_host(host):
     rc, out = run([SSH] + OPTS + [f"ADMIN@{host}",
                    r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\drain_zip.ps1"],
-                  timeout=120)
+                  timeout=60)
     line = next((l.strip() for l in out.splitlines() if l.strip().startswith("ZIP ")), None)
     if not line:
         return 0, [], [], [], ("drain none" if rc == 0 else f"drain rc={rc}")
@@ -58,7 +59,7 @@ def drain_host(host):
     tmp = tempfile.mkdtemp(prefix="spool_")
     local_zip = os.path.join(tmp, os.path.basename(remote_zip))
     rc, out = run([SCP] + OPTS + [f"ADMIN@{host}:{remote_zip.replace(chr(92), '/')}", local_zip],
-                  timeout=180)
+                  timeout=120)
     if not os.path.exists(local_zip):
         shutil.rmtree(tmp, ignore_errors=True)
         return nfiles, [], [], [], f"scp failed rc={rc}"
@@ -87,8 +88,13 @@ def drain_host(host):
         return nfiles, [], [], [], f"unzip {type(e).__name__}"
 
     shutil.rmtree(tmp, ignore_errors=True)
-    run([SSH] + OPTS + [f"ADMIN@{host}", f'del /q "{remote_zip}"'], timeout=60)
+    run([SSH] + OPTS + [f"ADMIN@{host}", f'del /q "{remote_zip}"'], timeout=30)
     return nfiles, created, glob, at, "ok"
+
+
+def io_read(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
 
 
 def main():
@@ -96,8 +102,18 @@ def main():
     # deletes it, which double-appends those rows (measured ~2% dupes). The lock
     # keeps one drainer at a time; a stale lock older than 10 min is taken over.
     lock = os.path.join(REPO, ".rental_sync.lock")
+    stale = True
     try:
-        if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 600:
+        if os.path.exists(lock):
+            age = time.time() - os.path.getmtime(lock)
+            try:
+                import psutil
+                held_by = int(io_read(lock).strip() or 0)
+                alive = held_by > 0 and psutil.pid_exists(held_by)
+            except Exception:
+                alive = age < 300
+            stale = (not alive) or age > 600
+        if not stale:
             print("lock held, skipping")
             return
         with open(lock, "w", encoding="utf-8") as fh:
