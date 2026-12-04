@@ -435,10 +435,15 @@ def main():
     rendered = False
     last = ""
     classic_hint = None
+    # Successes finish by ~68s at p99 (measured over 67k accounts) and only
+    # 0.1% exceed 100s, while a stalled attempt used to sit for 120s + 75s
+    # in a reopened tab. Cap the wait near the real success envelope.
+    render_wait = int(os.environ.get("RENDER_WAIT", "45"))
+    reopen_wait = int(os.environ.get("REOPEN_WAIT", "25"))
     # 60s cap: a page that has not rendered fields by then is a dead exit,
     # not a slow one (measured worst healthy load was ~30s). The old 120s +
     # reopen loop could burn ~195s before recycling the window.
-    for i in range(120):
+    for i in range(render_wait):
         time.sleep(1)
         try:
             last = ev(ws, NORMALISE) or ""
@@ -449,7 +454,7 @@ def main():
             break
         # a heavy page behind a residential exit can sit in 'loading' for a long
         # time; nudge it rather than waiting out the whole window
-        if i in (35, 70, 95) and 'inputs":0' in last.replace(" ", ""):
+        if i in (render_wait // 3, 2 * render_wait // 3) and 'inputs":0' in last.replace(" ", ""):
             print(f"  page still loading at t+{i}s -> reload", flush=True)
             try:
                 ev(ws, "location.reload(); 'reload'")
@@ -461,7 +466,7 @@ def main():
         # same shell, so open a NEW TAB on the same URL and wait again
         if reopen_tab(ws):
             print("  waiting for the form in the new tab", flush=True)
-            for _i in range(75):
+            for _i in range(reopen_wait):
                 time.sleep(1)
                 try:
                     last = ev(ws, NORMALISE) or ""
