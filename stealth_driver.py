@@ -960,7 +960,9 @@ def main():
             import os as _os, time as _t
             _sp = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "out")
             _os.makedirs(_sp, exist_ok=True)
-            _fn = _os.path.join(_sp, f"{user}_{int(_t.time() * 1000)}.txt")
+            _tag = _os.environ.get("STEALTH_TAG", "")
+            _suffix = f"_{_tag}" if _tag else ""
+            _fn = _os.path.join(_sp, f"{user}{_suffix}_{int(_t.time() * 1000)}.txt")
             with open(_fn, "w", encoding="utf-8") as _f:
                 _f.write(f"C|{user}|{pwd}|{rob}\n")
         except Exception:

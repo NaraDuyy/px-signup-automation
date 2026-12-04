@@ -360,6 +360,7 @@ def run_attempt(slot, proxy, seed):
         # THIS host (created p99 x ~1.15). Patching individual waits left other
         # stalls free to run for minutes; a hard cap bounds them all.
         _dl = int(os.environ.get("ATTEMPT_DEADLINE", "0"))
+        _tag = f"s{slot}x{int(time.time() * 1000) % 10_000_000}"
         _spool = HERE / "out"
         _before = ({p.name for p in _spool.glob("*.txt")} if _spool.exists() else set())
         with open(drv_log, "w") as fh:
@@ -368,7 +369,8 @@ def run_attempt(slot, proxy, seed):
                                stdout=fh, stderr=subprocess.STDOUT,
                                timeout=_dl if _dl > 0 else 900,
                                env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy,
-                                              "STEALTH_CDP": "1", "STEALTH_SEED": seed}))
+                                              "STEALTH_CDP": "1", "STEALTH_SEED": seed,
+                                              "STEALTH_TAG": _tag}))
             except subprocess.TimeoutExpired:
                 print(f"  w{slot}: deadline {_dl}s hit", flush=True)
         text = drv_log.read_text(encoding="utf-8", errors="replace")
@@ -377,12 +379,13 @@ def run_attempt(slot, proxy, seed):
         m = re.search(r"saved (\S+) to created\.txt", text)
         user = m.group(1) if m else ""
         if not ok and _dl > 0:
-            # a save can land moments before the kill; never discard that account
-            _new = [q for q in _spool.glob("*.txt")
-                    if q.name not in _before and not q.name.startswith("g_")]
-            if _new:
+            # a save can land moments before the kill. Claim ONLY files carrying
+            # this attempt's tag: scanning for "any new file" counted other
+            # slots' saves as ours under concurrency.
+            _mine = [q for q in _spool.glob(f"*_{_tag}_*.txt")]
+            if _mine:
                 ok, kind = True, "created"
-                user = _new[0].stem.split("_")[0]
+                user = _mine[0].stem.split("_")[0]
     except Exception as e:
         text += f"\nRUNNER {type(e).__name__}: {e}\n"
         if kind != "host_gone":
@@ -480,9 +483,10 @@ def worker(slot, stagger, windows):
                 # driver) — reading created.txt raced with the host's pull+clear
                 try:
                     spool = HERE / "out"
-                    files = sorted((p for p in spool.glob("*.txt")
-                                    if not p.name.startswith("g_")),
-                                   key=lambda p: p.stat().st_mtime, reverse=True)
+                    mine = list(spool.glob(f"*_{_tag}_*.txt"))
+                    files = mine or sorted(
+                        (p for p in spool.glob("*.txt") if not p.name.startswith("g_")),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
                     last = files[0].read_text(encoding="utf-8", errors="replace").strip()
                     if last.startswith("C|"):
                         _, _u, _p, _c = last.split("|", 3)
