@@ -386,14 +386,19 @@ def main():
     # profile writes), so wipe the identity here instead: no cookies, no storage,
     # no cache -- the browser process stays warm, the session does not.
     if os.environ.get("WV2_CLEAR_STATE", "1") == "1":
-        for _m, _p in (
-            ("Network.clearBrowserCookies", {}),
-            ("Network.clearBrowserCache", {}),
+        # Cookies and storage MUST go between accounts (isolation). The HTTP cache
+        # must not: it is only static assets, and re-downloading them every
+        # attempt is pure bandwidth. WV2_CLEAR_CACHE=0 keeps the cache warm.
+        _clear = [("Network.clearBrowserCookies", {})]
+        if os.environ.get("WV2_CLEAR_CACHE", "1") == "1":
+            _clear.append(("Network.clearBrowserCache", {}))
+        _clear += [
             ("Storage.clearDataForOrigin",
              {"origin": "https://www.roblox.com", "storageTypes": "all"}),
             ("Storage.clearDataForOrigin",
              {"origin": "https://auth.roblox.com", "storageTypes": "all"}),
-        ):
+        ]
+        for _m, _p in _clear:
             try:
                 rpc(ws, _m, _p)
             except Exception:
@@ -408,6 +413,22 @@ def main():
     rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
     rpc(ws, "Network.setExtraHTTPHeaders",
         {"headers": {"Accept-Language": "en-US,en;q=0.9"}})
+    if os.environ.get("BLOCK_ADS", "0") == "1":
+        # Third-party analytics/ads only. The signup document and its own assets
+        # are untouched, so the page renders exactly as before.
+        _blocked = [
+            "*google-analytics.com*", "*googletagmanager.com*", "*doubleclick.net*",
+            "*googlesyndication.com*", "*facebook.net*", "*facebook.com/tr*",
+            "*hotjar.com*", "*segment.io*", "*segment.com*", "*amplitude.com*",
+            "*mixpanel.com*", "*sentry.io*", "*newrelic.com*", "*nr-data.net*",
+            "*adsrvr.org*", "*criteo.*", "*taboola.com*", "*outbrain.com*",
+            "*scorecardresearch.com*", "*quantserve.com*", "*krxd.net*",
+        ]
+        try:
+            rpc(ws, "Network.setBlockedURLs", {"urls": _blocked})
+            print("third-party blocking on", flush=True)
+        except Exception as _e:
+            print(f"blocking unsupported: {type(_e).__name__}", flush=True)
     try:
         ev(ws, f"location.href = '{URL}'; 'go'")
     except Exception:

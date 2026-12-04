@@ -186,8 +186,15 @@ def cdp_alive(port):
         return False
 
 
+KEEP_ENV = {"WV2_CLEAR_CACHE", "WV2_CLEAR_STATE", "BLOCK_ADS",
+            "PROFILE_WIPE_EVERY", "WV2_EXTRA_ARGS", "RENDER_WAIT", "REOPEN_WAIT"}
+
+
 def clean_env(extra):
-    drop = {k for k in os.environ if k.startswith(("WV2_", "STEALTH_", "CLICKD_"))}
+    # WV2_*/STEALTH_* are dropped so a stale parent value cannot leak into a
+    # child; the toggles we tune from the launcher must survive that sweep.
+    drop = {k for k in os.environ
+            if k.startswith(("WV2_", "STEALTH_", "CLICKD_")) and k not in KEEP_ENV}
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(extra)
     env["PYTHONNET_RUNTIME"] = "netfx"
@@ -369,7 +376,7 @@ def run_attempt(slot, proxy, seed):
         # profile is thousands of stat() calls every attempt, for a 300 MB
         # threshold that is almost never crossed between wipes.
         _ATTEMPTS[slot] = _ATTEMPTS.get(slot, 0) + 1
-        if _ATTEMPTS[slot] % 25 == 0:
+        if _ATTEMPTS[slot] % int(os.environ.get("PROFILE_WIPE_EVERY", "25")) == 0:
             import shutil as _sh2
             _sh2.rmtree(profile, ignore_errors=True)
 
