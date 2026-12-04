@@ -6,12 +6,23 @@ slot time before we give up -- cutting it loses almost no wins.
 import collections
 import json
 
+import sys
+import time
+
+MINUTES = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+CUT = time.time() - MINUTES * 60 if MINUTES else 0
+
 rows = []
 for ln in open("cdp_live.jsonl", encoding="utf-8", errors="replace"):
     try:
-        rows.append(json.loads(ln))
+        r = json.loads(ln)
     except Exception:
-        pass
+        continue
+    if CUT and float(r.get("ts") or 0) < CUT:
+        continue
+    rows.append(r)
+if MINUTES:
+    print(f"(only attempts from the last {MINUTES} min)")
 
 by = collections.defaultdict(list)
 for r in rows:

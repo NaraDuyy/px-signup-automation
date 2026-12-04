@@ -734,6 +734,10 @@ def main():
         except Exception:
             return None
 
+    # After the submit click a success has its cookie within ~10s (total attempt
+    # p90 is 43s including render and typing), so 75s is ~5x the real envelope.
+    COOKIE_WAIT = int(os.environ.get("COOKIE_WAIT", "75"))
+
     def wait_cookie(secs, quiet=True):
         rob = None
         for i in range(max(1, secs // 2)):
@@ -1319,7 +1323,7 @@ def main():
             time.sleep(random.uniform(12, 18))
             w32.pause("medium")
             os_click_btn(submit_re := "sign\\s*up", submit=True)
-            rob = wait_cookie(75, quiet=False)
+            rob = wait_cookie(COOKIE_WAIT, quiet=False)
             if rob:
                 save_account(rob)
                 return 0
