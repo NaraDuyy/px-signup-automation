@@ -356,16 +356,33 @@ def run_attempt(slot, proxy, seed):
                 raise RuntimeError("host did not boot")
             time.sleep(delay)
             delay = min(delay * 2, 1.0)
+        # One deadline for every failure kind, taken from the success envelope of
+        # THIS host (created p99 x ~1.15). Patching individual waits left other
+        # stalls free to run for minutes; a hard cap bounds them all.
+        _dl = int(os.environ.get("ATTEMPT_DEADLINE", "0"))
+        _spool = HERE / "out"
+        _before = ({p.name for p in _spool.glob("*.txt")} if _spool.exists() else set())
         with open(drv_log, "w") as fh:
-            subprocess.run([PY, "-u", "stealth_driver.py"], cwd=str(HERE),
-                           stdout=fh, stderr=subprocess.STDOUT, timeout=900,
-                           env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy,
-                                          "STEALTH_CDP": "1", "STEALTH_SEED": seed}))
+            try:
+                subprocess.run([PY, "-u", "stealth_driver.py"], cwd=str(HERE),
+                               stdout=fh, stderr=subprocess.STDOUT,
+                               timeout=_dl if _dl > 0 else 900,
+                               env=clean_env({"WV2_PORT": str(port), "WV2_PROXY": proxy,
+                                              "STEALTH_CDP": "1", "STEALTH_SEED": seed}))
+            except subprocess.TimeoutExpired:
+                print(f"  w{slot}: deadline {_dl}s hit", flush=True)
         text = drv_log.read_text(encoding="utf-8", errors="replace")
         kind = classify(text)
         ok = kind == "created"
         m = re.search(r"saved (\S+) to created\.txt", text)
         user = m.group(1) if m else ""
+        if not ok and _dl > 0:
+            # a save can land moments before the kill; never discard that account
+            _new = [q for q in _spool.glob("*.txt")
+                    if q.name not in _before and not q.name.startswith("g_")]
+            if _new:
+                ok, kind = True, "created"
+                user = _new[0].stem.split("_")[0]
     except Exception as e:
         text += f"\nRUNNER {type(e).__name__}: {e}\n"
         if kind != "host_gone":
