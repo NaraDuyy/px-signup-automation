@@ -14,6 +14,7 @@ import pathlib
 import queue
 import threading
 import random
+import string
 import sys
 import time
 
@@ -771,21 +772,34 @@ def main():
     _BAD_DIGITS = ("69", "420", "911", "187", "1488", "0764", "14835")
 
     def _digits(k=None):
-        k = k or _r.choices([1, 2, 3, 4], [3, 3, 3, 2])[0]
+        # Short suffixes are exhausted: "Georgiy789" and "GunShot7788" both come
+        # back code 1 (already in use) on Roblox today, and an attempt that burns
+        # its pre-checks ends up submitting a taken name, which the form rejects.
+        # Real accounts in the sample carry 4-9 digit suffixes (Agress262727,
+        # Nikita24141344, Sanek282828388382), so bias long and sometimes mix a
+        # letter in, which multiplies the space for the same look.
+        k = k or _r.choices([2, 3, 4, 5, 6, 7], [1, 2, 4, 4, 3, 2])[0]
         while True:
             s = "".join(_r.choice("0123456789") for _ in range(k))
             if s[0] == "0":
                 continue
             if any(b in s for b in _BAD_DIGITS):
                 continue
+            if _r.random() < 0.22:
+                s += _r.choice(string.ascii_lowercase)
             return s
 
-    def _gen_name():
+    def _gen_name(attempt=0):
         for _ in range(40):
-            style = _r.choices(
-                ["name", "ww", "word", "nameword", "mash", "under", "wwd",
-                 "caps", "lower"],
-                [18, 14, 14, 12, 12, 8, 8, 7, 7])[0]
+            if attempt >= 3:
+                # After a few rejections the human-shaped space is clearly
+                # contested, so switch to shapes that are still free.
+                style = _r.choices(["mash", "word", "name"], [60, 25, 15])[0]
+            else:
+                style = _r.choices(
+                    ["name", "ww", "word", "nameword", "mash", "under", "wwd",
+                     "caps", "lower"],
+                    [18, 14, 14, 12, 12, 8, 8, 7, 7])[0]
             f = _r.choice(FIRST)
             w1, w2 = _r.choice(WORD), _r.choice(WORD)
             if style == "name":
@@ -831,7 +845,7 @@ def main():
                     _skip = _why
                 break
             _codes.append(_why.replace("code ", ""))
-            user = _gen_name()
+            user = _gen_name(len(_codes))
         if _codes:
             print(f"name pre-check: replaced {len(_codes)} name(s) "
                   f"(codes {', '.join(_codes)})")
