@@ -9,9 +9,13 @@ import random
 
 CHROMES = ["157.0.0.0", "156.0.0.0", "155.0.0.0", "154.0.0.0"]
 PLATFORMS = ["Win32", "Win32", "Win32", "Win32"]
-TIMEZONES = ["America/Sao_Paulo", "America/Fortaleza", "America/Manaus",
-             "America/Belem", "America/Recife", "America/Cuiaba"]
-LOCALES = ["en-US", "en-US", "en-US", "en-GB"]
+# Must match the exit country. These were Brazilian (America/Sao_Paulo etc.) from
+# the Brazil-region build; the pool now exits in the US, and a US residential IP
+# reporting a Brazilian timezone is exactly the inconsistency PX scores on.
+TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver",
+             "America/Los_Angeles", "America/Phoenix", "America/Detroit",
+             "America/Indianapolis"]
+LOCALES = ["en-US", "en-US", "en-US", "en-US"]
 SCREENS = [(1920, 1080), (1600, 900), (1536, 864), (1440, 900), (1366, 768),
            (2560, 1440), (1680, 1050)]
 CORES = [4, 6, 8, 12, 16]
