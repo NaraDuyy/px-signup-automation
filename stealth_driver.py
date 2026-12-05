@@ -613,26 +613,114 @@ def main():
         """)
 
     # --- randomly unique identity per signup (env can override any field)
-    ADJ = ["Sunny", "Swift", "Brave", "Happy", "Lucky", "Calm", "Bold", "Bright",
-           "Cosmic", "Wild", "Silent", "Rapid", "Frozen", "Golden", "Silver",
-           "Misty", "Neon", "Royal", "Turbo", "Amber", "Crimson", "Shadow",
-           "Stormy", "Velvet", "Zesty", "Nimble", "Jolly", "Fierce", "Gentle",
-           "Clever"]
-    NOUN = ["Falcon", "Tiger", "Comet", "Panda", "Raven", "Wolf", "Otter",
-            "Lynx", "Hawk", "Dragon", "Phoenix", "Fox", "Bear", "Koala",
-            "Orca", "Cobra", "Puma", "Bison", "Gecko", "Heron", "Jaguar",
-            "Lemur", "Moose", "Newt", "Owl", "Puffin", "Quail", "Robin",
-            "Shark", "Viper"]
+    # --- identity lexicons -------------------------------------------------
+    # The old formula was 30 adjectives x 30 nouns x 6 digits. With 107k accounts
+    # every pair appeared ~120 times and every name had the same shape, which is
+    # not a population you can sample from a real signup flow. The sample set of
+    # real handles is: bare words, transliterated first names, 1-4 digit
+    # suffixes, keyboard mash, underscores, and the occasional ALLCAPS.
+    FIRST = [
+        # Slavic / RU transliterations
+        "Danil", "Danila", "Serega", "Sergey", "Maks", "Maksim", "Nikita", "Artem",
+        "Artyom", "Egor", "Kirill", "Dima", "Dmitry", "Vanya", "Ivan", "Kolya",
+        "Nikolay", "Sasha", "Pasha", "Pavel", "Roma", "Roman", "Slava", "Vyacheslav",
+        "Timur", "Ruslan", "Ilya", "Stepan", "Vadim", "Denis", "Anton", "Andrey",
+        "Alexey", "Aleksey", "Mikhail", "Oleg", "Igor", "Yuri", "Boris", "Gleb",
+        "Lev", "Matvey", "Arseniy", "Georgiy", "Grigory", "Konstantin", "Vladimir",
+        "Vasily", "Fedor", "Taras", "Bogdan", "Zakhar", "Rodion", "Savva",
+        "Miroslav", "Yaroslav", "Svyatoslav", "Vlad", "Stanislav", "Valera",
+        "Valentin", "Vitaly", "Arkady", "Eduard", "Rinat", "Marat", "Rustam",
+        "Zhenya", "Evgeny", "Semyon", "Trofim", "Prokhor", "Ilya", "German",
+        # English / international
+        "Jack", "Liam", "Noah", "Ethan", "Mason", "Lucas", "Oliver", "Elijah",
+        "James", "Benjamin", "Henry", "Alexander", "Daniel", "Matthew", "Samuel",
+        "David", "Joseph", "Carter", "Owen", "Wyatt", "John", "Luke", "Jayden",
+        "Dylan", "Grayson", "Leo", "Isaac", "Gabriel", "Julian", "Mateo",
+        "Anthony", "Jaxon", "Lincoln", "Joshua", "Christopher", "Andrew",
+        "Theodore", "Caleb", "Ryan", "Asher", "Nathan", "Thomas", "Marcus",
+        "Felix", "Oscar", "Hugo", "Milo", "Arlo", "Ezra", "Silas", "Jasper",
+        # female
+        "Anna", "Maria", "Sofia", "Anastasia", "Daria", "Polina", "Alina",
+        "Ksenia", "Vera", "Nadezhda", "Olga", "Elena", "Irina", "Svetlana",
+        "Tatyana", "Yulia", "Natalia", "Ekaterina", "Viktoria", "Milana",
+        "Arina", "Varvara", "Vasilisa", "Ulyana", "Zlata", "Eva", "Mia", "Emma",
+        "Olivia", "Ava", "Sophia", "Isabella", "Charlotte", "Amelia", "Harper",
+        "Evelyn", "Abigail", "Emily", "Ella", "Liz", "Elizabeth", "Camila",
+        "Luna", "Scarlett", "Aria", "Chloe", "Penelope", "Layla", "Mila",
+        "Nora", "Hazel", "Lily", "Ellie", "Violet", "Aurora", "Stella",
+        "Vanessa", "Melissa", "Veronika", "Kristina", "Marina", "Larisa",
+    ]
+    WORD = [
+        "Shop", "Store", "Boost", "Market", "Trade", "Seller", "Buyer", "Accs",
+        "Account", "Games", "Play", "Farm", "Drop", "Skin", "Skins", "Crate",
+        "Sword", "Blade", "Gun", "Shot", "Snipe", "Beast", "Fire", "Storm",
+        "Ice", "Night", "Dark", "Light", "Shadow", "Ghost", "Wolf", "Bear",
+        "Fox", "Lion", "Crow", "Raven", "Hawk", "Shark", "Snake", "Viper",
+        "Dragon", "Knight", "King", "Queen", "Lord", "Boss", "Chief", "Master",
+        "Legend", "Hero", "Titan", "Comet", "Star", "Moon", "Sky", "Cloud",
+        "Rain", "Snow", "Wind", "Stone", "Iron", "Steel", "Gold", "Silver",
+        "Coin", "Cash", "Clash", "Rush", "Flash", "Blaze", "Frost", "Spark",
+        "Bullet", "Rocket", "Turbo", "Nitro", "Pixel", "Cyber", "Retro", "Neon",
+        "Vibe", "Wave", "Beat", "Sound", "Music", "Dance", "Pixel", "Craft",
+        "Build", "Block", "Cube", "Portal", "Quest", "Raid", "Loot", "Chest",
+        "Key", "Gate", "Path", "Ride", "Car", "Moto", "Speed", "Drift", "Race",
+        "Track", "Street", "City", "Home", "Base", "Camp", "Nest", "Cave",
+        "Rock", "Peak", "Hill", "Vale", "Bay", "Cove", "Reef", "Tide", "Surf",
+        "Sail", "Ship", "Boat", "Port", "Bridge", "Tower", "Wall", "Fort",
+        "Throne", "Crown", "Gem", "Ruby", "Opal", "Jade", "Onyx", "Pearl",
+        "Amber", "Crystal", "Prism", "Glass", "Mirror", "Steam", "Echo",
+        "Signal", "Static", "Pulse", "Drift", "Flux", "Orbit", "Nova", "Apex",
+        "Prime", "Core", "Vault", "Cache", "Link", "Node", "Grid", "Mesh",
+        "Havoc", "Fury", "Rage", "Calm", "Zen", "Aura", "Soul", "Mind",
+        "Dream", "Idea", "Logic", "Math", "Code", "Byte", "Chip", "Wire",
+    ]
+    _MASH_V = "aeiouy"
+    _MASH_C = "bcdfghjklmnpqrstvwxz"
 
-    def rand_password(min_len=12):
+    def _mash(n=None):
+        """Keyboard-mash handle: consonant-heavy, occasional caps and underscore."""
+        n = n or _r.randint(5, 10)
+        out = []
+        for i in range(n):
+            src = _MASH_C if (i % 2 == 0 and _r.random() < 0.75) else _MASH_V
+            ch = _r.choice(src)
+            if _r.random() < 0.12:
+                ch = ch.upper()
+            out.append(ch)
+        if _r.random() < 0.15 and len(out) > 3:
+            out.insert(_r.randint(1, len(out) - 1), "_")
+        return "".join(out)
+
+    def rand_password(min_len=9):
+        """Varied password shapes. A fixed 12-char letters+digits+symbol string is
+        itself a signature, and Roblox password rules only need length."""
         import string as _s
-        alpha = _s.ascii_letters
-        digits = _s.digits
-        sym = "!@#$%^&*"
-        core = [_r.choice(alpha), _r.choice(digits), _r.choice(sym)]
-        core += [_r.choice(alpha + digits + sym) for _ in range(min_len - 3)]
-        _r.shuffle(core)
-        return "".join(core)
+        style = _r.choices(["alnum", "worddigits", "wordsym", "randsym", "capsdigits"],
+                           [32, 26, 20, 14, 8])[0]
+        if style == "alnum":
+            n = _r.randint(9, 14)
+            core = [_r.choice(_s.ascii_letters), _r.choice(_s.digits)]
+            core += [_r.choice(_s.ascii_letters + _s.digits) for _ in range(n - 2)]
+            _r.shuffle(core)
+            pw = "".join(core)
+        elif style == "worddigits":
+            pw = _r.choice(WORD).lower() + str(_r.randint(100, 9999))
+        elif style == "wordsym":
+            pw = (_r.choice(WORD) + _r.choice(["!", "@", "#", "_", "."]) +
+                  str(_r.randint(100, 9999)))
+        elif style == "randsym":
+            n = _r.randint(10, 15)
+            core = [_r.choice(_s.ascii_letters), _r.choice(_s.digits),
+                    _r.choice("!@#$%^&*")]
+            core += [_r.choice(_s.ascii_letters + _s.digits) for _ in range(n - 3)]
+            _r.shuffle(core)
+            pw = "".join(core)
+        else:
+            pw = _r.choice(WORD).upper() + str(_r.randint(100, 9999))
+        # Roblox needs >= 8; a short "Word12" would be rejected at the password step
+        while len(pw) < max(8, min_len):
+            pw += _r.choice(_s.digits)
+        return pw[:20]
 
     MONTHS = ["January", "February", "March", "April", "May", "June", "July",
               "August", "September", "October", "November", "December"]
@@ -674,31 +762,63 @@ def main():
                     time.sleep(1.0)
         return True, why
 
-    # --- name formula: Adjective + Noun + 6 random digits, skipping what Roblox's own validator
-    # (GET /v1/usernames/validate) rejects. Measured 2026-11-21 with 200-500 names per formula:
-    # the old 3-4 digit suffix was already TAKEN for ~10% of names; 6 digits: 0 of 500 taken.
-    # Random letters were flagged "not appropriate" far more often (5-12%), so digits only.
-    # The validator rejects 30 of the 900 pairs on their own (22 are "<Adjective>Heron") and the
-    # digit runs below. <= 20 characters always (longest pair 14 + 6 digits), letters+digits only.
-    _BAD_PAIRS = frozenset((
-        "AmberHawk", "BoldHeron", "BraveHeron", "BrightHeron", "CalmHeron",
-        "CleverHeron", "CosmicHawk", "CrimsonHeron", "FierceHawk", "FierceHeron",
-        "FrozenGecko", "FrozenHeron", "GentleHawk", "GentleHeron", "GoldenHeron",
-        "HappyHeron", "JollyHeron", "LuckyHeron", "NeonHeron", "NimbleHeron",
-        "NimbleShark", "RapidHeron", "RapidOrca", "ShadowHeron", "StormyHeron",
-        "TurboHeron", "TurboOtter", "VelvetHeron", "WildHeron", "ZestyHeron",
-    ))
-    _BAD_DIGITS = ("69", "420", "666", "911", "187", "1488", "0764", "14835")
+    # --- name templates ------------------------------------------------------
+    # Real populations are dominated by a few shapes. Weights follow the sample
+    # set: name+digits and word+word are most common, keyboard mash is a real
+    # minority (~12%), underscores ~8%, ALLCAPS and all-lowercase ~7% each.
+    # Roblox usernames allow A-Z a-z 0-9 _ only (3-20 chars) - no hyphens, which
+    # is why the sample's hyphenated handles are display names, not usernames.
+    _BAD_DIGITS = ("69", "420", "911", "187", "1488", "0764", "14835")
+
+    def _digits(k=None):
+        k = k or _r.choices([1, 2, 3, 4], [3, 3, 3, 2])[0]
+        while True:
+            s = "".join(_r.choice("0123456789") for _ in range(k))
+            if s[0] == "0":
+                continue
+            if any(b in s for b in _BAD_DIGITS):
+                continue
+            return s
 
     def _gen_name():
-        while True:
-            a, n = _r.choice(ADJ), _r.choice(NOUN)
-            if a + n in _BAD_PAIRS:
+        for _ in range(40):
+            style = _r.choices(
+                ["name", "ww", "word", "nameword", "mash", "under", "wwd",
+                 "caps", "lower"],
+                [18, 14, 14, 12, 12, 8, 8, 7, 7])[0]
+            f = _r.choice(FIRST)
+            w1, w2 = _r.choice(WORD), _r.choice(WORD)
+            if style == "name":
+                nm = f + _digits()
+            elif style == "ww":
+                if w1 == w2:
+                    continue
+                nm = w1 + w2
+            elif style == "word":
+                nm = w1 + _digits()
+            elif style == "nameword":
+                nm = f + w2
+            elif style == "mash":
+                nm = _mash()
+            elif style == "under":
+                nm = _r.choice([f, w1]) + "_" + _r.choice([w2, _digits()])
+            elif style == "wwd":
+                nm = w1 + w2 + _digits(2)
+            elif style == "caps":
+                nm = (w1 + w2).upper()[:16] + _digits(2)
+            else:
+                nm = (w1.lower() + w2.lower())[:14] + _digits()
+            nm = nm.strip("_")
+            if not (3 <= len(nm) <= 20):
                 continue
-            d = str(_r.randint(100000, 999999))
-            if any(b in d for b in _BAD_DIGITS):
+            if "__" in nm or nm[0].isdigit():
                 continue
-            return a + n + d
+            if not all(c.isalnum() or c == "_" for c in nm):
+                continue
+            if any(b in nm for b in _BAD_DIGITS):
+                continue
+            return nm
+        return _r.choice(FIRST) + _digits(4)
 
     user = os.environ.get("SIGNUP_USER") or ""
     if not user:
