@@ -1,8 +1,0 @@
-@echo off
-cd /d C:\px-signup
-set BONEVN_GETCOOKIE=0
-set PX_NO_MINT=1
-set PYTHONNET_RUNTIME=netfx
-set WV2_CLEAR_CACHE=0
-set PROFILE_WIPE_EVERY=100
-"C:\Program Files\Python313\python.exe" -u run_cdp_live.py --windows 52 --stagger 5 >> cdp_live.log 2>&1

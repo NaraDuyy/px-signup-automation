@@ -155,3 +155,6 @@ __pycache__/
 *.pyc
 *.pma
 zf_users_cache.json
+.rental_sync.lock
+ab_bat.tmp
+*.tmp
