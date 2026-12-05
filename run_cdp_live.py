@@ -361,6 +361,7 @@ def run_attempt(slot, proxy, seed):
         # stalls free to run for minutes; a hard cap bounds them all.
         _dl = int(os.environ.get("ATTEMPT_DEADLINE", "0"))
         _tag = f"s{slot}x{int(time.time() * 1000) % 10_000_000}"
+        _TAGS[slot] = _tag
         _spool = HERE / "out"
         _before = ({p.name for p in _spool.glob("*.txt")} if _spool.exists() else set())
         with open(drv_log, "w") as fh:
@@ -460,6 +461,9 @@ def globalize_now(user, pwd, cookie, proxy):
     return False
 
 
+_TAGS = {}
+
+
 def worker(slot, stagger, windows):
     time.sleep(stall(stagger, slot))
     while not STOP.is_set():
@@ -483,7 +487,8 @@ def worker(slot, stagger, windows):
                 # driver) — reading created.txt raced with the host's pull+clear
                 try:
                     spool = HERE / "out"
-                    mine = list(spool.glob(f"*_{_tag}_*.txt"))
+                    _tag = _TAGS.get(slot, "")
+                    mine = list(spool.glob(f"*_{_tag}_*.txt")) if _tag else []
                     files = mine or sorted(
                         (p for p in spool.glob("*.txt") if not p.name.startswith("g_")),
                         key=lambda p: p.stat().st_mtime, reverse=True)
