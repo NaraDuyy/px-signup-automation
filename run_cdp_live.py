@@ -343,7 +343,7 @@ def run_attempt(slot, proxy, seed):
     host = subprocess.Popen(
         [PY, "-u", "webview2_host.py"], cwd=str(HERE),
         env=clean_env({"WV2_PROFILE": str(profile), "WV2_PORT": str(port),
-                       "WV2_PROXY": proxy}),
+                       "WV2_PROXY": proxy, "WV2_SEED": seed}),
         stdout=open(HERE / f"live_{slot}_host.log", "w"), stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     job = _make_job()

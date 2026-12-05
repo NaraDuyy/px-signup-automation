@@ -236,6 +236,31 @@ class Host:
                     hlog(f"nav event -> {e.Uri[:110]}")
                 wv.NavigationStarting += on_nav
                 wv.NavigationCompleted += on_nav
+                # Apply the window fingerprint BEFORE the first navigation. The
+                # driver used to set it after the form rendered, so the PX sensor
+                # initialised on a raw Edge WebView2 document and then saw the UA
+                # change to Chrome mid-session. Same seed as the driver, so its
+                # later apply() is a no-op that agrees.
+                try:
+                    import json as _json
+
+                    import fingerprint as _fp
+                    _p = _fp.profile(int(os.environ.get("WV2_SEED", "1")))
+                    _cdp = wv.CoreWebView2
+                    _t = _cdp.CallDevToolsProtocolMethodAsync(
+                        "Network.setUserAgentOverride",
+                        _json.dumps({"userAgent": _p["ua"],
+                                     "acceptLanguage": _p["locale"] + ",en;q=0.9",
+                                     "platform": _p["platform"],
+                                     "userAgentMetadata": _fp._ua_metadata(_p["ua"])}))
+                    _t.Wait(3000)
+                    _t = _cdp.CallDevToolsProtocolMethodAsync(
+                        "Emulation.setTimezoneOverride",
+                        _json.dumps({"timezoneId": _p["timezone"]}))
+                    _t.Wait(3000)
+                    hlog(f"pre-nav fingerprint set: tz={_p['timezone']}")
+                except Exception as ex:
+                    hlog(f"pre-nav fingerprint failed: {type(ex).__name__}: {str(ex)[:120]}")
                 wv.Navigate(URL)
                 hlog(f"boot done; Navigate({URL[:60]}) called")
             except Exception as e:
