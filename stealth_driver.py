@@ -328,6 +328,7 @@ CENTER = r"""
 
 
 def main():
+    global _FP_UA
     print(f"driver {DRIVER_VERSION}", flush=True)
     DIRECT = not PROXY
     if DIRECT:
@@ -412,7 +413,20 @@ def main():
         print("state cleared (cookies/storage/cache)", flush=True)
 
     # --- network layer (CDP): Chrome UA to render the form, cookies, intercept
-    rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
+    # This is the first thing the page sees, so it has to be the same identity
+    # the rest of the session will use. A bare setUserAgentOverride here nulls
+    # navigator.userAgentData (brands=[], platform='') for the document that PX
+    # actually scores, so take the UA and the client hints from the fingerprint.
+    try:
+        import fingerprint as _fpe
+        _pe = _fpe.profile(int(os.environ.get("STEALTH_SEED", "1")))
+        _FP_UA = _pe["ua"]
+        rpc(ws, "Network.setUserAgentOverride",
+            {"userAgent": _pe["ua"], "acceptLanguage": _pe["locale"] + ",en;q=0.9",
+             "platform": _pe["platform"],
+             "userAgentMetadata": _fpe._ua_metadata(_pe["ua"])})
+    except Exception:
+        rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
     rpc(ws, "Network.setExtraHTTPHeaders",
         {"headers": {"Accept-Language": "en-US,en;q=0.9"}})
     if os.environ.get("BLOCK_ADS", "0") == "1":
@@ -523,7 +537,6 @@ def main():
         w32 = w32cdp.CDPShim(ws, rpc)
         try:
             import fingerprint as _fp
-            global _FP_UA
             _FP = _fp.profile(int(os.environ.get("STEALTH_SEED", "1")))
             _fp.apply(ws, rpc, _FP)
             _FP_UA = _FP["ua"]
