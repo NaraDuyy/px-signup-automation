@@ -1417,7 +1417,12 @@ def main():
         submit_expr = ("Array.from(document.querySelectorAll('button'))"
                        ".find(b => /^sign\\s*up$/i.test((b.innerText||'').trim()))")
         submit_rect = os_rect(submit_expr)
-        rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
+        try:
+            import fingerprint as _fpm
+            rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA,
+                "userAgentMetadata": _fpm._ua_metadata(_FP_UA or CHROME_UA)})
+        except Exception:
+            rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
         print("UA re-asserted (same as session start)")
         w32.pause("short")
         install_sig_hook()   # a reload may have replaced window.fetch
@@ -1580,7 +1585,12 @@ def main():
                               x: Math.round(r.x + r.width/2),
                               y: Math.round(r.y + r.height/2)}; }))
                 """) or "[]"
-                rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
+                try:
+                    import fingerprint as _fpm
+                    rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA,
+                        "userAgentMetadata": _fpm._ua_metadata(_FP_UA or CHROME_UA)})
+                except Exception:
+                    rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
                 print("UA re-asserted (same as session start)")
                 w32.pause("short")
                 install_sig_hook()   # a reload may have replaced window.fetch

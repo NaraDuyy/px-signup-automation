@@ -156,10 +156,43 @@ NOISE_JS = r"""
 """
 
 
+def _ua_metadata(ua):
+    """Client hints that match the UA.
+
+    Network.setUserAgentOverride with only a userAgent string nukes
+    navigator.userAgentData: brands comes back as [] and platform as "", which no
+    real Chrome ever reports. Pass the metadata explicitly.
+    """
+    import re as _re
+    m = _re.search(r"Chrome/(\d+)\.([\d.]+)", ua)
+    major = m.group(1) if m else "157"
+    full = f"{m.group(1)}.{m.group(2)}" if m else "157.0.0.0"
+    return {
+        "brands": [
+            {"brand": "Not?A_Brand", "version": "24"},
+            {"brand": "Chromium", "version": major},
+            {"brand": "Google Chrome", "version": major},
+        ],
+        "fullVersionList": [
+            {"brand": "Not?A_Brand", "version": "24.0.0.0"},
+            {"brand": "Chromium", "version": full},
+            {"brand": "Google Chrome", "version": full},
+        ],
+        "fullVersion": full,
+        "platform": "Windows",
+        "platformVersion": "10.0.0",
+        "architecture": "x86",
+        "model": "",
+        "mobile": False,
+        "bitness": "64",
+        "wow64": False,
+    }
+
+
 def apply(ws, rpc, fp):
     rpc(ws, "Network.setUserAgentOverride",
         {"userAgent": fp["ua"], "acceptLanguage": fp["locale"] + ",en;q=0.9",
-         "platform": fp["platform"]})
+         "platform": fp["platform"], "userAgentMetadata": _ua_metadata(fp["ua"])})
     try:
         rpc(ws, "Emulation.setTimezoneOverride", {"timezoneId": fp["timezone"]})
     except Exception:
