@@ -41,6 +41,17 @@ def proxies():
     if os.environ.get("PREFER_BR") == "1":        # legacy: pin the pool to BR
         br = [r for r in rows if re.search(r"country-BR-", r)]
         rows = br or rows
+    # POOL_PROVIDER picks one vendor's lines: "vaultproxies" (hosting ASN),
+    # "coldproxy" (mostly consumer ISP). Falls back to the full pool if empty.
+    want = (os.environ.get("POOL_PROVIDER") or "").strip().lower()
+    if want in ("vaultproxies", "vp"):
+        sel = [r for r in rows if "vaultproxies" in r]
+        if sel:
+            return sel
+    if want in ("coldproxy", "cp", "residential"):
+        sel = [r for r in rows if "coldproxy" in r]
+        if sel:
+            return sel
     if os.environ.get("RESIDENTIAL_ONLY") == "1":
         # a hosting ASN is the single strongest exit signal there is; keep those
         # lines out of the signup pool (the API-only globalize step can have them)
