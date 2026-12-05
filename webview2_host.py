@@ -246,7 +246,7 @@ class Host:
 
                     import fingerprint as _fp
                     _p = _fp.profile(int(os.environ.get("WV2_SEED", "1")))
-                    _cdp = wv.CoreWebView2
+                    _cdp = wv
                     _t = _cdp.CallDevToolsProtocolMethodAsync(
                         "Network.setUserAgentOverride",
                         _json.dumps({"userAgent": _p["ua"],

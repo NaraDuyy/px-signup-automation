@@ -40,7 +40,13 @@ def proxies():
     rows = [l.strip() for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()] if p.exists() else []
     if os.environ.get("PREFER_BR") == "1":        # legacy: pin the pool to BR
         br = [r for r in rows if re.search(r"country-BR-", r)]
-        return br or rows
+        rows = br or rows
+    if os.environ.get("RESIDENTIAL_ONLY") == "1":
+        # a hosting ASN is the single strongest exit signal there is; keep those
+        # lines out of the signup pool (the API-only globalize step can have them)
+        res = [r for r in rows if "coldproxy" in r]
+        if res:
+            return res
     return rows
 
 
