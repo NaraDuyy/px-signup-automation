@@ -53,6 +53,7 @@ try:
     PROXY = proxy_config.url()
 except Exception:
     PROXY = os.environ.get("WV2_PROXY", "")
+_FP_UA = ""      # the UA this window committed to at session start
 CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
              "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -522,7 +523,10 @@ def main():
         w32 = w32cdp.CDPShim(ws, rpc)
         try:
             import fingerprint as _fp
-            _fp.apply(ws, rpc, _fp.profile(int(os.environ.get("STEALTH_SEED", "1"))))
+            global _FP_UA
+            _FP = _fp.profile(int(os.environ.get("STEALTH_SEED", "1")))
+            _fp.apply(ws, rpc, _FP)
+            _FP_UA = _FP["ua"]
             print("STEALTH: CDP input + per-window fingerprint applied", flush=True)
             # the fingerprint is also evaluated on the live document (see
             # fingerprint.apply), so no reload is needed here -- a reload would
@@ -1413,8 +1417,8 @@ def main():
         submit_expr = ("Array.from(document.querySelectorAll('button'))"
                        ".find(b => /^sign\\s*up$/i.test((b.innerText||'').trim()))")
         submit_rect = os_rect(submit_expr)
-        rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
-        print("UA flipped to the Roblox app identity")
+        rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
+        print("UA re-asserted (same as session start)")
         w32.pause("short")
         install_sig_hook()   # a reload may have replaced window.fetch
         if submit_rect:
@@ -1576,8 +1580,8 @@ def main():
                               x: Math.round(r.x + r.width/2),
                               y: Math.round(r.y + r.height/2)}; }))
                 """) or "[]"
-                rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
-                print("UA flipped to the Roblox app identity")
+                rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
+                print("UA re-asserted (same as session start)")
                 w32.pause("short")
                 install_sig_hook()   # a reload may have replaced window.fetch
                 import json as _json

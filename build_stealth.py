@@ -39,7 +39,10 @@ new_block = '''    # --- input layer: OS (default) or CDP stealth
         w32 = w32cdp.CDPShim(ws, rpc)
         try:
             import fingerprint as _fp
-            _fp.apply(ws, rpc, _fp.profile(int(os.environ.get("STEALTH_SEED", "1"))))
+            global _FP_UA
+            _FP = _fp.profile(int(os.environ.get("STEALTH_SEED", "1")))
+            _fp.apply(ws, rpc, _FP)
+            _FP_UA = _FP["ua"]
             print("STEALTH: CDP input + per-window fingerprint applied", flush=True)
         except Exception as e:
             print(f"STEALTH: fingerprint failed {type(e).__name__}", flush=True)
@@ -106,7 +109,7 @@ before = src
 src = src.replace('URL, PROXY, "", "PXbf8PROpW")',
                   'URL, PROXY, "", "PXbf8PROpW", user_agent=CHROME_UA)')
 src = src.replace('rpc(ws, "Network.setUserAgentOverride", {"userAgent": APP_UA})',
-                  'rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})')
+                  'rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})')
 assert src != before, "UA block not found"
 
 # 8) per-window mint check: no keeper pool. Each window mints for its own exit,

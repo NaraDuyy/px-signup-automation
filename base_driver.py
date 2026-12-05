@@ -40,6 +40,7 @@ try:
     PROXY = proxy_config.url()
 except Exception:
     PROXY = os.environ.get("WV2_PROXY", "")
+_FP_UA = ""      # the UA this window committed to at session start
 CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
              "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
