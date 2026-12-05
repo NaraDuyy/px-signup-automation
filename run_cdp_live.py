@@ -318,7 +318,20 @@ def run_attempt(slot, proxy, seed):
     # fresh profile per attempt (3086 dirs / ~53 GB on a 80 GB guest, which filled
     # the disk and killed every host launch until the dirs were deleted).
     tag = f"wv2_live_{slot:02d}"
-    profile = TEMP / tag
+    # Alternate between two directories and delete the idle one at the START of
+    # each attempt. Deleting right after kill_slot() did not work: the WebView2
+    # children still hold the directory, and ignore_errors swallowed the failure,
+    # so one profile silently carried every account for the whole run.
+    import shutil as _shp
+    parity = _ATTEMPTS.get(slot, 0) % 2
+    profile = TEMP / f"{tag}_{parity}"
+    stale = TEMP / f"{tag}_{1 - parity}"
+    for _ in range(6):
+        if not stale.exists():
+            break
+        _shp.rmtree(stale, ignore_errors=True)
+        if stale.exists():
+            time.sleep(0.5)
     profile.mkdir(parents=True, exist_ok=True)
     drv_log = HERE / f"live_{slot}_drv.log"
     m_reg = re.search(r"country-([A-Z]{2})-", proxy) or re.search(r"-geo-([a-z]{2})-", proxy)
@@ -393,13 +406,11 @@ def run_attempt(slot, proxy, seed):
             kind = classify(text)
     finally:
         kill_slot(host, job)
-        # Wipe by attempt count instead of measuring: os.walk over a Chromium
-        # profile is thousands of stat() calls every attempt, for a 300 MB
-        # threshold that is almost never crossed between wipes.
+        # The profile is not deleted here: the WebView2 children still hold the
+        # directory at this instant, which is why this rmtree silently failed.
+        # run_attempt now alternates two directories and deletes the idle one at
+        # the start of the next attempt, when it is guaranteed closed.
         _ATTEMPTS[slot] = _ATTEMPTS.get(slot, 0) + 1
-        if _ATTEMPTS[slot] % int(os.environ.get("PROFILE_WIPE_EVERY", "25")) == 0:
-            import shutil as _sh2
-            _sh2.rmtree(profile, ignore_errors=True)
 
     dur = round(time.time() - t0, 1)
     # keep the failing attempt's log: live_<slot>_drv.log is overwritten by the
