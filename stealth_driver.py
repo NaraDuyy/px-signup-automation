@@ -25,12 +25,14 @@ except Exception:
     pass
 
 _r = random
+_DOM_SRC = None  # cache for dom_dump.js
 
 import requests
 import websocket
 
 try:
     import win32_input as w32
+
     _OS_INPUT = os.environ.get("STEALTH_CDP", "0") != "1"
     FAITHFUL = os.environ.get("FAITHFUL_INPUT", "0") == "1"
     FAITHFUL_SELECTS = os.environ.get("FAITHFUL_SELECTS", "0") == "1"
@@ -1311,6 +1313,24 @@ def main():
         except Exception:
             return None
 
+    _DOM_JS = None
+
+    def dom_dump(tag="refusal"):
+        """Read the rendered evidence element by element (tag, id, class, XPath,
+        visibility, text) instead of one substring test over body.innerText.
+        The response body and the rendered element are different evidence."""
+        nonlocal_ok = True
+        global _DOM_SRC
+        try:
+            if _DOM_SRC is None:
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                       "dom_dump.js"), encoding="utf-8") as _f:
+                    _DOM_SRC = _f.read()
+            out = ev(ws, _DOM_SRC) or ""
+            print(f"  [dom:{tag}] {out[:900]}", flush=True)
+        except Exception as _e:
+            print(f"  [dom:{tag}] failed {type(_e).__name__}: {str(_e)[:80]}", flush=True)
+
     def refusal_kind():
         """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
         try:
@@ -1381,6 +1401,8 @@ def main():
                       + (f" | body={_b[:200]}" if _b else "")
                       + (f" | hdrs={_h[:300]}" if _h else ""), flush=True)
                 print(f"  [reqs] {_all[:900]}", flush=True)
+                dom_dump("after-403")
+                dom_dump("after-403")
                 return None, "refused_%d" % _code
             # NOTE: only a real status is actionable. Aborting when the signup
             # request has not appeared yet killed attempts that would have
@@ -2190,3 +2212,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
