@@ -130,9 +130,14 @@ NOISE_JS = r"""
     patchGl(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
     patchGl(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
   } catch (e) {}
-  // A Windows desktop always has a taskbar, so availHeight < height
+  // A Windows desktop always has a taskbar, so availHeight < height. The values
+  // come from the profile: a fixed 1920x1080 for every session was entropy we
+  // were throwing away (the real window is only ~620x460, so any screen at or
+  // above that is consistent with window.outerWidth).
   try {
-    const S = {width: 1920, height: 1080, availWidth: 1920, availHeight: 1040};
+    const S = {width: FP.width, height: FP.height,
+               availWidth: FP.width, availHeight: FP.height - 40,
+               colorDepth: 24, pixelDepth: 24};
     Object.keys(S).forEach(k => Object.defineProperty(screen, k, {get: () => S[k]}));
   } catch (e) {}
   // canvas: tiny per-profile perturbation of a few pixels
@@ -190,32 +195,36 @@ def _ua_metadata(ua):
 
 
 def apply(ws, rpc, fp):
-    rpc(ws, "Network.setUserAgentOverride",
-        {"userAgent": fp["ua"], "acceptLanguage": fp["locale"] + ",en;q=0.9",
-         "platform": fp["platform"], "userAgentMetadata": _ua_metadata(fp["ua"])})
-    try:
-        rpc(ws, "Emulation.setTimezoneOverride", {"timezoneId": fp["timezone"]})
-    except Exception:
-        pass
-    try:
-        rpc(ws, "Emulation.setLocaleOverride", {"locale": fp["locale"]})
-    except Exception:
-        pass
+    """Install the identity and return the steps that failed (empty == complete).
+
+    A silently skipped override leaves the session contradicting itself -- UA
+    swapped but timezone real, or the new-document script missing -- which is
+    exactly the internal mismatch a fingerprinter looks for. Every step records
+    its failure instead of swallowing it.
+    """
+    fails = []
+
+    def step(name, method, params):
+        try:
+            rpc(ws, method, params)
+        except Exception as exc:
+            fails.append(f"{name}:{type(exc).__name__}")
+
+    step("ua", "Network.setUserAgentOverride",
+         {"userAgent": fp["ua"], "acceptLanguage": fp["locale"] + ",en;q=0.9",
+          "platform": fp["platform"], "userAgentMetadata": _ua_metadata(fp["ua"])})
+    step("tz", "Emulation.setTimezoneOverride", {"timezoneId": fp["timezone"]})
+    step("locale", "Emulation.setLocaleOverride", {"locale": fp["locale"]})
     # NOTE: no Emulation.setDeviceMetricsOverride -- forcing a large viewport on
-    # a small WebView2 window changes Roblox's layout (the gender picker stops
+    # a small WebView2 window changes the site's layout (the gender picker stops
     # being a button and the wizard stalls on Continue). The real window size is
     # itself a fine fingerprint component.
-    try:
-        rpc(ws, "Emulation.setAutomationOverride", {"enabled": False})
-    except Exception:
-        pass
-    rpc(ws, "Page.addScriptToEvaluateOnNewDocument",
-        {"source": NOISE_JS.replace("__FP__", json.dumps(fp))})
+    step("automation", "Emulation.setAutomationOverride", {"enabled": False})
+    src = NOISE_JS.replace("__FP__", json.dumps(fp))
     # addScriptToEvaluateOnNewDocument only covers documents created after it is
-    # registered, and on some targets it never fires at all -- apply the same
-    # payload to the document that is already loaded so the profile is live now
-    try:
-        rpc(ws, "Runtime.evaluate",
-            {"expression": NOISE_JS.replace("__FP__", json.dumps(fp))})
-    except Exception:
-        pass
+    # registered; the live evaluate patches the document that is already loaded.
+    # Both are needed: the first is what an anti-bot script sees at document
+    # start, the second covers a page that was opened before we attached.
+    step("script", "Page.addScriptToEvaluateOnNewDocument", {"source": src})
+    step("live", "Runtime.evaluate", {"expression": src})
+    return fails

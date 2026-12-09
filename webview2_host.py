@@ -233,7 +233,10 @@ class Host:
                 wv.BasicAuthenticationRequested += on_auth
 
                 def on_nav(sender, e):
-                    hlog(f"nav event -> {e.Uri[:110]}")
+                    extra = ""
+                    if getattr(e, "WebErrorStatus", None) is not None:
+                        extra = f" ok={getattr(e, 'IsSuccess', '?')} err={e.WebErrorStatus}"
+                    hlog(f"nav event -> {e.Uri[:110]}{extra}")
                 wv.NavigationStarting += on_nav
                 wv.NavigationCompleted += on_nav
                 # Apply the window fingerprint BEFORE the first navigation. The
@@ -261,8 +264,14 @@ class Host:
                     hlog(f"pre-nav fingerprint set: tz={_p['timezone']}")
                 except Exception as ex:
                     hlog(f"pre-nav fingerprint failed: {type(ex).__name__}: {str(ex)[:120]}")
-                wv.Navigate(URL)
-                hlog(f"boot done; Navigate({URL[:60]}) called")
+                if URL and URL != "about:blank":
+                    wv.Navigate(URL)
+                    hlog(f"boot done; Navigate({URL[:60]}) called")
+                else:
+                    # no start URL: WebView2 already sits on about:blank, and a
+                    # queued Navigate() here lands AFTER the driver's navigation
+                    # and silently cancels it (the page snaps back to about:blank)
+                    hlog("boot done; no start navigation (driver navigates)")
             except Exception as e:
                 hlog(f"on_ready failed: {type(e).__name__}: {str(e)[:200]}")
 

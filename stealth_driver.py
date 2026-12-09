@@ -98,33 +98,84 @@ def _reconnect():
         return False
 
 
-def reopen_tab(ws_old=None):
-    """Half-loaded shell / error page with no inputs: a reload often re-serves
-    the same shell, so open a NEW TAB on the same URL and attach to it."""
-    global _WS
+def _create_blank_target():
+    """Target.createTarget over the browser socket; a page session may refuse it."""
     try:
-        r = rpc(ws_old, "Target.createTarget", {"url": URL})
-        tid = r.get("targetId")
-    except Exception as e:
-        print(f"  reopen: createTarget failed ({type(e).__name__})")
-        return False
-    time.sleep(3)
-    try:
-        targets = requests.get(f"http://127.0.0.1:{PORT}/json/list", timeout=5).json()
-        pages = [t for t in targets if t.get("type") == "page"]
-        if not pages:
-            return False
-        page = next((t for t in pages if t.get("id") == tid), pages[-1])
+        ver = requests.get(f"http://127.0.0.1:{PORT}/json/version", timeout=5).json()
+        bws = websocket.create_connection(ver["webSocketDebuggerUrl"], timeout=10)
         try:
+            return rpc(bws, "Target.createTarget", {"url": "about:blank"}).get("targetId")
+        finally:
+            try:
+                bws.close()
+            except Exception:
+                pass
+    except Exception as e:
+        print(f"  reopen: browser createTarget failed ({type(e).__name__})")
+        return None
+
+
+def reopen_tab(ws_old=None, fp=None):
+    """Half-loaded shell / error page with no inputs: a reload often re-serves
+    the same shell, so open a NEW TAB and attach to it.
+
+    A new target does not inherit any of the session overrides -- UA, timezone,
+    locale and the new-document script all live on the old target -- so the
+    identity is installed on the new tab BEFORE it navigates. Creating it
+    straight on URL was the old behaviour and served the first document as the
+    real machine, which is worse than no spoof at all.
+    """
+    global _WS
+    tid = _create_blank_target()
+    if tid is None:
+        try:
+            tid = rpc(ws_old, "Target.createTarget", {"url": "about:blank"}).get("targetId")
+        except Exception:
+            try:
+                tid = requests.put(f"http://127.0.0.1:{PORT}/json/new?about:blank",
+                                   timeout=5).json().get("id")
+            except Exception as e:
+                print(f"  reopen: could not open a tab ({type(e).__name__})")
+                return False
+    # wait for the target to appear instead of a blind sleep
+    page = None
+    for _ in range(40):
+        try:
+            targets = requests.get(f"http://127.0.0.1:{PORT}/json/list", timeout=5).json()
+        except Exception:
+            targets = []
+        page = next((t for t in targets if t.get("id") == tid), None)
+        if page:
+            break
+        time.sleep(0.25)
+    if not page:
+        print("  reopen: new tab never appeared")
+        return False
+    try:
+        if _WS is not None:
             _WS.close()
+    except Exception:
+        pass
+    _WS = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10)
+    for _dom in ("Page.enable", "Network.enable"):
+        try:
+            rpc(_WS, _dom)
         except Exception:
             pass
-        _WS = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=10)
-        print(f"  reopen: attached to new tab {page.get('id','?')[:8]} -> {page.get('url','')[:60]}")
-        return True
-    except Exception as e:
-        print(f"  reopen: attach failed ({type(e).__name__})")
-        return False
+    if fp:
+        try:
+            import fingerprint as _fpre
+            fails = _fpre.apply(_WS, rpc, fp)
+        except Exception as e:
+            fails = [type(e).__name__]
+        print("  reopen: identity on new tab"
+              + (f" (partial: {','.join(fails)})" if fails else ""))
+    try:
+        ev(_WS, f"location.href = '{URL}'; 'go'")
+    except Exception:
+        pass
+    print(f"  reopen: attached to new tab {page.get('id','?')[:8]} -> {page.get('url','')[:60]}")
+    return True
 
 
 
@@ -417,16 +468,32 @@ def main():
     # the rest of the session will use. A bare setUserAgentOverride here nulls
     # navigator.userAgentData (brands=[], platform='') for the document that PX
     # actually scores, so take the UA and the client hints from the fingerprint.
+    _FP_EARLY = None
     try:
+        # Page.addScriptToEvaluateOnNewDocument is accepted but never fires
+        # unless the Page domain is enabled -- that is why the identity script
+        # silently did nothing while the CDP-level overrides (UA, timezone)
+        # still applied. Network.enable is the same story for setBlockedURLs.
+        for _dom in ("Page.enable", "Network.enable"):
+            try:
+                rpc(ws, _dom)
+            except Exception as _de:
+                print(f"  domain {_dom} failed: {type(_de).__name__}", flush=True)
         import fingerprint as _fpe
         _pe = _fpe.profile(int(os.environ.get("STEALTH_SEED", "1")))
         _FP_UA = _pe["ua"]
-        rpc(ws, "Network.setUserAgentOverride",
-            {"userAgent": _pe["ua"], "acceptLanguage": _pe["locale"] + ",en;q=0.9",
-             "platform": _pe["platform"],
-             "userAgentMetadata": _fpe._ua_metadata(_pe["ua"])})
-    except Exception:
+        # The identity has to exist before the first document that matters is
+        # created. setUserAgentOverride only affects requests, so timezone,
+        # locale, hardware and screen are registered here as a new-document
+        # script -- ahead of the navigation below -- and the already-loaded
+        # document is patched too in case the host opened something at boot.
+        _fails = _fpe.apply(ws, rpc, _pe)
+        _FP_EARLY = _pe
+        print("fingerprint installed before navigation"
+              + (f" (partial: {','.join(_fails)})" if _fails else ""), flush=True)
+    except Exception as _e:
         rpc(ws, "Network.setUserAgentOverride", {"userAgent": CHROME_UA})
+        print(f"fingerprint pre-nav failed: {type(_e).__name__}", flush=True)
     rpc(ws, "Network.setExtraHTTPHeaders",
         {"headers": {"Accept-Language": "en-US,en;q=0.9"}})
     if os.environ.get("BLOCK_ADS", "0") == "1":
@@ -446,9 +513,35 @@ def main():
         except Exception as _e:
             print(f"blocking unsupported: {type(_e).__name__}", flush=True)
     try:
-        ev(ws, f"location.href = '{URL}'; 'go'")
-    except Exception:
-        pass
+        _u = ""
+        for _try in range(3):
+            _navr = rpc(ws, "Runtime.evaluate",
+                        {"expression": f"location.href = '{URL}'; 'go'",
+                         "returnByValue": True, "awaitPromise": True})
+            if _navr.get("exceptionDetails"):
+                _ex = _navr["exceptionDetails"].get("exception", {})
+                print(f"navigation threw: {str(_ex.get('description'))[:140]}", flush=True)
+                break
+            # a queued host navigation can override ours right after it starts,
+            # so confirm the URL actually left about:blank before believing it
+            _u = ""
+            for _ in range(12):
+                time.sleep(0.3)
+                try:
+                    _u = ev(ws, "location.href") or ""
+                except Exception:
+                    _u = ""
+                if _u and "about:blank" not in _u:
+                    break
+            if _u and "about:blank" not in _u:
+                print(f"navigation -> {_u[:50]}", flush=True)
+                break
+            print(f"  navigation reverted to about:blank (try {_try + 1}) -> again",
+                  flush=True)
+        else:
+            print("navigation never left about:blank", flush=True)
+    except Exception as _e:
+        print(f"navigation evaluate failed: {type(_e).__name__}: {str(_e)[:100]}", flush=True)
     # Wait for the form and NORMALISE the ids: the classic and wizard builds, and
     # the French/US variants, ship different ids for the same inputs. Everything
     # downstream talks to #signup-username / #signup-password, so map whatever the
@@ -489,19 +582,35 @@ def main():
         if last.startswith("{") and '"u":true' in last.replace(" ", ""):
             rendered = True
             break
-        # a heavy page behind a residential exit can sit in 'loading' for a long
-        # time; nudge it rather than waiting out the whole window
-        if i in (render_wait // 3, 2 * render_wait // 3) and 'inputs":0' in last.replace(" ", ""):
-            print(f"  page still loading at t+{i}s -> reload", flush=True)
+        # a page that is still in 'loading' is making progress: reloading it
+        # restarts the download and guarantees it never finishes, which is why
+        # only a FINISHED shell with no inputs is nudged here
+        _flat = last.replace(" ", "")
+        if (i in (render_wait // 3, 2 * render_wait // 3)
+                and 'inputs":0' in _flat and '"rs":"complete"' in _flat):
+            print(f"  finished shell with no inputs at t+{i}s -> reload", flush=True)
             try:
                 ev(ws, "location.reload(); 'reload'")
             except Exception:
                 pass
+    if not rendered and '"rs":"loading"' in last.replace(" ", ""):
+        # cold navigation through a datacenter exit can take a minute; give the
+        # in-flight load a grace window instead of throwing the tab away
+        print(f"  still loading at t+{render_wait}s -> 30s grace", flush=True)
+        for _g in range(30):
+            time.sleep(1)
+            try:
+                last = ev(ws, NORMALISE) or ""
+            except Exception:
+                last = ""
+            if last.startswith("{") and '"u":true' in last.replace(" ", ""):
+                rendered = True
+                break
     if not rendered:
         print(f"form did not render | probe={last[:120]}")
         # the error shell has no fields to type into; reloading re-serves the
         # same shell, so open a NEW TAB on the same URL and wait again
-        if reopen_tab(ws):
+        if reopen_tab(ws, _FP_EARLY):
             print("  waiting for the form in the new tab", flush=True)
             for _i in range(reopen_wait):
                 time.sleep(1)
@@ -535,27 +644,53 @@ def main():
     if not _OS_INPUT:
         import w32cdp
         w32 = w32cdp.CDPShim(ws, rpc)
-        try:
-            import fingerprint as _fp
-            _FP = _fp.profile(int(os.environ.get("STEALTH_SEED", "1")))
-            _fp.apply(ws, rpc, _FP)
-            _FP_UA = _FP["ua"]
-            print("STEALTH: CDP input + per-window fingerprint applied", flush=True)
-            # the fingerprint is also evaluated on the live document (see
-            # fingerprint.apply), so no reload is needed here -- a reload would
-            # discard that patch on targets where the new-document script
-            # never fires
+        if _FP_EARLY is None:
+            # the pre-nav install failed; retry on the live document so the
+            # session is not left with only the UA swapped
             try:
-                _w = ev(ws, "(() => { const c = document.createElement('canvas')"
-                            ".getContext('webgl');"
-                            " if (!c) return 'no-ctx';"
-                            " const d = c.getExtension('WEBGL_debug_renderer_info');"
-                            " return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'no-ext'; })()")
-                print(f"  [dbg] effective webgl: {_w}", flush=True)
+                import fingerprint as _fp
+                _FP_EARLY = _fp.profile(int(os.environ.get("STEALTH_SEED", "1")))
+                _fp.apply(ws, rpc, _FP_EARLY)
+                _FP_UA = _FP_EARLY["ua"]
+                print("STEALTH: fingerprint applied late (pre-nav failed)", flush=True)
+            except Exception as e:
+                print(f"STEALTH: fingerprint failed {type(e).__name__}", flush=True)
+        print("STEALTH: CDP input + per-window fingerprint applied", flush=True)
+        # the fingerprint is also evaluated on the live document (see
+        # fingerprint.apply), so no reload is needed here -- a reload would
+        # discard that patch on targets where the new-document script
+        # never fires
+        try:
+            _w = ev(ws, "(() => { const c = document.createElement('canvas')"
+                        ".getContext('webgl');"
+                        " if (!c) return 'no-ctx';"
+                        " const d = c.getExtension('WEBGL_debug_renderer_info');"
+                        " return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'no-ext'; })()")
+            print(f"  [dbg] effective webgl: {_w}", flush=True)
+        except Exception:
+            pass
+        # read the identity back: an override that silently failed is worse
+        # than none, because the session then contradicts itself
+        if _FP_EARLY:
+            try:
+                _raw = ev(
+                    ws, "JSON.stringify({ua: navigator.userAgent,"
+                        " tz: Intl.DateTimeFormat().resolvedOptions().timeZone,"
+                        " cores: navigator.hardwareConcurrency,"
+                        " plat: navigator.platform,"
+                        " w: screen.width, h: screen.height,"
+                        " wd: navigator.webdriver})")
+                _seen = json.loads(_raw or "{}")
+                _want = {"ua": _FP_EARLY.get("ua"), "tz": _FP_EARLY.get("timezone"),
+                         "cores": _FP_EARLY.get("cores"), "plat": _FP_EARLY.get("platform"),
+                         "w": _FP_EARLY.get("width"), "h": _FP_EARLY.get("height")}
+                _bad = [k for k, v in _want.items() if str(_seen.get(k)) != str(v)]
+                print(f"  [fp] {'ok' if not _bad else 'MISMATCH:' + ','.join(_bad)}"
+                      f" tz={_seen.get('tz')} cores={_seen.get('cores')}"
+                      f" screen={_seen.get('w')}x{_seen.get('h')} wd={_seen.get('wd')}",
+                      flush=True)
             except Exception:
                 pass
-        except Exception as e:
-            print(f"STEALTH: fingerprint failed {type(e).__name__}", flush=True)
     else:
         if not w32.find_host_window(f"Roblox Signup (WebView2 host) :{PORT}"):
             print("HOST WINDOW NOT FOUND")
