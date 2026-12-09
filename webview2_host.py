@@ -163,7 +163,10 @@ class Host:
         self.form.Size = Drawing.Size(w, h)
         # Keep every instance on the primary monitor: a large port offset used to
         # push the window to x=3840, off-screen, where no click could land.
-        self.form.Location = Drawing.Point(40 + (idx % 2) * (w + 20), 40 + (idx // 2) * (h + 20))
+        # Every instance sits inside the smallest screen the profiles claim, so
+        # screenX/screenY never contradict screen.width/height. Clicks are CDP
+        # events addressed to one target, so overlapping windows are harmless.
+        self.form.Location = Drawing.Point(24 + (idx % 7) * 6, 24 + (idx % 5) * 6)
         self.wv = WebView2()
         self.wv.Dock = WinForms.DockStyle.Fill
         self.form.Controls.Add(self.wv)

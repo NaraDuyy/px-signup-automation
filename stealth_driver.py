@@ -279,6 +279,20 @@ def _cdp_type(ws, text, lo=0.05, hi=0.13):
         time.sleep(random.uniform(lo, hi))
 
 
+def print_beh(ws, tag):
+    """Trust, focus and geometry: the three surfaces a scripted client leaks."""
+    js = ("(() => { const b = window.__beh || {}; return JSON.stringify({b:b,"
+          "sx:window.screenX,sy:window.screenY,ow:window.outerWidth,oh:window.outerHeight,"
+          "iw:window.innerWidth,ih:window.innerHeight,dpr:window.devicePixelRatio,"
+          "focus:document.hasFocus(),vis:document.visibilityState,"
+          "wd:navigator.webdriver,sw:screen.width,sh:screen.height}); })()")
+    try:
+        out = ev(ws, js) or ""
+        print(f"  [beh:{tag}] {out[:600]}", flush=True)
+    except Exception as _e:
+        print(f"  [beh:{tag}] failed {type(_e).__name__}", flush=True)
+
+
 def dismiss_passkey_x11():
     """The passkey prompt on Linux is a native X11 dialog, so CDP cannot see it.
     A single Escape to the focused window cancels it, which is what the user
@@ -749,13 +763,43 @@ def main():
     def os_rect(expr):
         return ev(ws, CENTER.replace("{EXPR}", expr))
 
+    def cdp_click(expr):
+        """A real trusted click: CDP delivers mousePressed/mouseReleased to this
+        target only. element.click() is what a script does - isTrusted stays
+        false and no pointerdown ever happens, which a scorer can see."""
+        r = ev(ws, "(() => { const e = " + expr + "; if (!e) return null;"
+                    " e.scrollIntoView({block:'center'});"
+                    " const b = e.getBoundingClientRect();"
+                    " return {x: b.left + b.width / 2, y: b.top + b.height / 2}; })()")
+        if not r or "x" not in r:
+            return False
+        x, y = float(r["x"]), float(r["y"])
+        rpc(ws, "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y,
+                                             "button": "none", "buttons": 0})
+        time.sleep(random.uniform(0.04, 0.10))
+        rpc(ws, "Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y,
+                                             "button": "left", "buttons": 1,
+                                             "clickCount": 1})
+        time.sleep(random.uniform(0.05, 0.13))
+        rpc(ws, "Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y,
+                                             "button": "left", "buttons": 0,
+                                             "clickCount": 1})
+        return True
+
     def os_click_expr(expr):
-        if not w32.focus():             # verify we really own the foreground
-            time.sleep(0.5)
-            w32.focus()
-        # JS click first: under Linux Chrome/Xvfb the synthetic mouse events
-        # can miss buttons inside the wizard overlay, which leaves the form
-        # invalid and the final Continue disabled forever
+        # trusted first, and verify it actually landed before believing it
+        try:
+            before = ev(ws, "(window.__beh||{}).clickT||0") or 0
+            if cdp_click(expr):
+                time.sleep(0.18)
+                after = ev(ws, "(window.__beh||{}).clickT||0") or 0
+                if after > before:
+                    time.sleep(0.2)
+                    return True
+                print("  [click] trusted click did not register; JS fallback")
+        except Exception as _e:
+            print(f"  [click] cdp click failed: {type(_e).__name__}")
+        # last resort only: the untrusted path that used to be the first choice
         try:
             ok = ev(ws, "(() => { const e = " + expr + "; if (!e) return false;"
                         " e.scrollIntoView({block:'center'}); e.click(); return true; })()")
@@ -1189,6 +1233,21 @@ def main():
               window.__sigHooked = true;
               window.__sig = [];
               window.__sigAll = [];
+              // Behaviour probe: a scripted client leaks itself through event
+              // trust, focus and window geometry. Count what actually arrives.
+              if (!window.__beh) {
+                window.__beh = {click: 0, clickT: 0, down: 0, downT: 0, move: 0,
+                                moveT: 0, key: 0, keyT: 0, inp: 0, inpT: 0,
+                                focus: 0, blur: 0};
+                const B = window.__beh;
+                document.addEventListener('click', e => { B.click++; if (e.isTrusted) B.clickT++; }, true);
+                document.addEventListener('pointerdown', e => { B.down++; if (e.isTrusted) B.downT++; }, true);
+                document.addEventListener('mousemove', e => { B.move++; if (e.isTrusted) B.moveT++; }, true);
+                document.addEventListener('keydown', e => { B.key++; if (e.isTrusted) B.keyT++; }, true);
+                document.addEventListener('input', e => { B.inp++; if (e.isTrusted) B.inpT++; }, true);
+                window.addEventListener('focus', () => { B.focus++; }, true);
+                window.addEventListener('blur', () => { B.blur++; }, true);
+              }
               const push = (u, s, m) => {
                 try {
                   window.__sig.push({u: String(u).slice(0, 120), s: s});
@@ -1767,6 +1826,7 @@ def main():
         except Exception:
             rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
         print("UA re-asserted (same as session start)")
+        print_beh(ws, "pre-submit")
         # a token set on the wrong domain, or never elevated, looks the same
         # from outside: record the inventory (names/domains only, no values)
         try:
@@ -1969,6 +2029,7 @@ def main():
                 except Exception:
                     rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
                 print("UA re-asserted (same as session start)")
+                print_beh(ws, "pre-submit")
                 w32.pause("short")
                 install_sig_hook()   # a reload may have replaced window.fetch
                 import json as _json
