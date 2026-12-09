@@ -1310,6 +1310,12 @@ def main():
         w32.type_text(user)
         w32.pause("short")
         uval = ev(ws, "document.getElementById('signup-username').value") or ""
+        if uval and uval != user:
+            # A click meant for this field can land on the neighbouring one, and
+            # the fallbacks below then leave the wrong text here. Length alone
+            # cannot prove the page holds OUR name, so compare the value.
+            print(f"  username field held {uval!r}, not the generated name; rewriting")
+            uval = ""
         if not uval:
             # the classic layout ignores synthetic key events; insertText fires a
             # real editing event that React accepts
@@ -1403,7 +1409,15 @@ def main():
             w32.press_key(w32.VK_BACK)
             w32.type_text(pwd)
             w32.pause("short")
-            plen = ev(ws, "document.getElementById('signup-password').value.length") or 0
+            pval = ev(ws, "document.getElementById('signup-password').value") or ""
+            if pval and pval != pwd:
+                # The click that should focus the password box can land on the
+                # username input instead; the username then ends up typed here
+                # and a length check happily accepts it, after which Roblox
+                # rejects the submit with "Password shouldn't match username".
+                print(f"  password field held {len(pval)} chars of foreign text; rewriting")
+                pval = ""
+            plen = len(pval)
             if not plen:
                 try:
                     ev(ws, "(() => { const u = document.getElementById('signup-password');"
@@ -1411,7 +1425,22 @@ def main():
                     time.sleep(0.2)
                     rpc(ws, "Input.insertText", {"text": pwd})
                     time.sleep(0.4)
-                    plen = ev(ws, "document.getElementById('signup-password').value.length") or 0
+                    _v = ev(ws, "document.getElementById('signup-password').value") or ""
+                    plen = len(_v) if _v == pwd else 0
+                except Exception:
+                    pass
+            if not plen:
+                # last resort: the React-native setter, which needs no focus
+                try:
+                    _v = ev(ws, "(() => { const el = document.getElementById('signup-password');"
+                                " if (!el) return '';"
+                                " const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
+                                " || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+                                " d.set.call(el, " + repr(pwd) + ");"
+                                " el.dispatchEvent(new Event('input', {bubbles:true}));"
+                                " el.dispatchEvent(new Event('change', {bubbles:true}));"
+                                " return el.value; })()") or ""
+                    plen = len(_v) if _v == pwd else 0
                 except Exception:
                     pass
             if plen:
@@ -1507,7 +1536,10 @@ def main():
                 print(f"catch-up[{attempt}]: passkey DIALOG -> Back: {ok}")
                 w32.pause("short")
                 continue
-            pw = ev(ws, "(document.getElementById('signup-v2-password')||{}).value ? document.getElementById('signup-v2-password').value.length : 0") or 0
+            _pwv = ev(ws, "(document.getElementById('signup-v2-password')||{}).value || ''") or ""
+            # only OUR password counts; anything else means a stray click put
+            # foreign text (usually the username) into the box
+            pw = len(_pwv) if _pwv == pwd else 0
             body_l = str(ev(ws, "document.body.innerText.toLowerCase()"))
             # the password screen is identified by its heading, not by the
             # collapsed placeholder input that exists on step 1 too
@@ -1540,7 +1572,8 @@ def main():
                     w32.pause("short")
                     w32.type_text(pwd)
                     w32.pause("short")
-                now = ev(ws, "document.getElementById('signup-v2-password').value.length") or 0
+                _nv = ev(ws, "document.getElementById('signup-v2-password').value || ''") or ""
+                now = len(_nv) if _nv == pwd else 0
                 if not now:
                     # same problem as the username field: synthetic keys do not
                     # reach this React input, so focus + insertText, then the
@@ -1551,18 +1584,20 @@ def main():
                         time.sleep(0.2)
                         rpc(ws, "Input.insertText", {"text": pwd})
                         time.sleep(0.3)
-                        now = ev(ws, "document.getElementById('signup-v2-password').value.length") or 0
+                        _nv = ev(ws, "document.getElementById('signup-v2-password').value || ''") or ""
+                        now = len(_nv) if _nv == pwd else 0
                     except Exception:
                         pass
                 if not now:
                     try:
-                        now = ev(ws, "(() => { const el = document.getElementById('signup-v2-password');"
-                                     " if (!el) return 0;"
+                        _nv = ev(ws, "(() => { const el = document.getElementById('signup-v2-password');"
+                                     " if (!el) return '';"
                                      " const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
                                      " || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
                                      " d.set.call(el, " + repr(pwd) + ");"
                                      " el.dispatchEvent(new Event('input', {bubbles:true}));"
-                                     " return el.value.length; })()") or 0
+                                     " return el.value; })()") or ""
+                        now = len(_nv) if _nv == pwd else 0
                     except Exception:
                         pass
                 print(f"catch-up[{attempt}]: pw step -> field holds {now} chars")
