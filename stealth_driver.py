@@ -32,9 +32,13 @@ import websocket
 try:
     import win32_input as w32
     _OS_INPUT = os.environ.get("STEALTH_CDP", "0") != "1"
+    FAITHFUL = os.environ.get("FAITHFUL_INPUT", "0") == "1"
+    FAITHFUL_SELECTS = os.environ.get("FAITHFUL_SELECTS", "0") == "1"
 except Exception:
     w32 = None
     _OS_INPUT = False
+    FAITHFUL = False
+    FAITHFUL_SELECTS = False
 
 from px_solver import load_env, solve_px
 
@@ -246,12 +250,45 @@ def _rpc_threaded(ws, method, params, timeout):
 
 
 
+def _cdp_type(ws, text, lo=0.05, hi=0.13):
+    """Type one character at a time as real key events (keydown/keypress/input/
+    keyup) over CDP. Unlike OS input this is scoped to the tab, so 48 windows
+    can type at once without fighting over the OS focus."""
+    for ch in text:
+        shift = ch.isupper() or ch in '!@#$%^&*()_+{}|:"<>?~'
+        if ch.isalpha():
+            code = "Key" + ch.upper()
+            vk = ord(ch.upper())
+        elif ch.isdigit():
+            code = "Digit" + ch
+            vk = ord(ch)
+        elif ch in "_ -":
+            code, vk = ("Minus", 0xBD) if ch == "_" else ("Minus", 0xBD)
+        else:
+            code, vk = "", 0
+        base = {"type": "keyDown", "key": ch, "code": code, "text": ch,
+                "unmodifiedText": ch, "windowsVirtualKeyCode": vk,
+                "nativeVirtualKeyCode": vk, "modifiers": 8 if shift else 0}
+        rpc(ws, "Input.dispatchKeyEvent", base)
+        time.sleep(random.uniform(0.015, 0.045))
+        up = dict(base)
+        up["type"] = "keyUp"
+        up.pop("text", None)
+        up.pop("unmodifiedText", None)
+        rpc(ws, "Input.dispatchKeyEvent", up)
+        time.sleep(random.uniform(lo, hi))
+
+
 def dismiss_passkey_x11():
     """The passkey prompt on Linux is a native X11 dialog, so CDP cannot see it.
     A single Escape to the focused window cancels it, which is what the user
     does manually, and the signup continues."""
     import subprocess
     try:
+        if w32 is not None:
+            w32.press_key(0x1B)  # VK_ESCAPE through SendInput
+            print("  [dbg] sent Escape to the passkey dialog", flush=True)
+            return True
         env = dict(os.environ)
         env.setdefault("DISPLAY", ":99")
         subprocess.run(["xdotool", "key", "--clearmodifiers", "Escape"],
@@ -260,7 +297,7 @@ def dismiss_passkey_x11():
         print("  [dbg] sent Escape to the passkey dialog", flush=True)
         return True
     except Exception as e:
-        print(f"  [dbg] xdotool failed {type(e).__name__}", flush=True)
+        print(f"  [dbg] escape failed {type(e).__name__}", flush=True)
         return False
 
 
@@ -1418,6 +1455,32 @@ def main():
             """Select via JS. The coordinate dance costs ~56s per field under
             Chrome/Xvfb (10s trigger wait + 8 option polls); this needs no mouse
             at all and is the reason the wizard path used to time out."""
+            if FAITHFUL_SELECTS and _OS_INPUT and w32 is not None:
+                # type-ahead: focus the native select and let real keystrokes
+                # choose the option, so the change event is user-generated
+                try:
+                    _f = ev(ws, """(() => {
+                      const host = document.getElementById('%s');
+                      if (!host) return '';
+                      const sel = host.tagName === 'SELECT' ? host : host.querySelector('select');
+                      if (!sel) return '';
+                      sel.focus();
+                      return 'focused';
+                    })()""" % trig)
+                    if _f and "focused" in str(_f):
+                        for _c in str(want)[:4]:
+                            w32.press_key(ord(_c.upper()))
+                            time.sleep(random.uniform(0.06, 0.13))
+                        time.sleep(0.2)
+                        shown = select_shown(trig)
+                        if str(want).lower()[:2] in str(shown).lower():
+                            print(f"  [faithful] {trig} by keys -> {shown!r}")
+                            return f"set by keys (shows {shown!r})"
+                        print(f"  [faithful] keys left {trig} at {shown!r}; using JS")
+                    else:
+                        print(f"  [faithful] select focus -> {_f!r}")
+                except Exception as _e:
+                    print(f"  [faithful] select keys failed: {type(_e).__name__}")
             r = ev(ws, """(() => {
               const host = document.getElementById('%s');
               if (!host) return 'no-host';
@@ -1498,11 +1561,18 @@ def main():
                 ev(ws, "(() => { const u = document.getElementById('signup-username');"
                        " if (u) { u.focus(); u.select && u.select(); } return true; })()")
                 time.sleep(0.2)
-                rpc(ws, "Input.insertText", {"text": user})
-                time.sleep(0.4)
+                if FAITHFUL:
+                    try:
+                        _cdp_type(ws, user)
+                        time.sleep(0.2)
+                    except Exception as _e:
+                        print(f"  [faithful] key typing failed: {type(_e).__name__}")
+                if not FAITHFUL:
+                    rpc(ws, "Input.insertText", {"text": user})
+                    time.sleep(0.4)
                 uval = ev(ws, "document.getElementById('signup-username').value") or ""
                 _act = ev(ws, "document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : 'none'")
-                print(f"  [dbg] after insertText value={uval!r} active={_act!r}")
+                print(f"  [dbg] after {'keys' if FAITHFUL else 'insertText'} value={uval!r} active={_act!r}")
                 if not uval:
                     # React caches the value descriptor; the native prototype
                     # setter plus an input event is a fill React always accepts,
@@ -1608,8 +1678,15 @@ def main():
                     ev(ws, "(() => { const u = document.getElementById('signup-password');"
                            " if (u) { u.focus(); u.select && u.select(); } return true; })()")
                     time.sleep(0.2)
-                    rpc(ws, "Input.insertText", {"text": pwd})
-                    time.sleep(0.4)
+                    if FAITHFUL:
+                        try:
+                            _cdp_type(ws, pwd)
+                            time.sleep(0.2)
+                        except Exception as _e:
+                            print(f"  [faithful] password keys failed: {type(_e).__name__}")
+                    if not FAITHFUL:
+                        rpc(ws, "Input.insertText", {"text": pwd})
+                        time.sleep(0.4)
                     _v = ev(ws, "document.getElementById('signup-password').value") or ""
                     plen = len(_v) if _v == pwd else 0
                 except Exception:
@@ -1666,6 +1743,17 @@ def main():
             rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
         print("UA re-asserted (same as session start)")
         w32.pause("short")
+        if FAITHFUL:
+            # behave like someone re-reading the form before submitting
+            try:
+                import win32_input as _w32os
+                _w32os.wheel(-2 if random.random() < 0.5 else 2)
+                time.sleep(random.uniform(0.5, 1.1))
+                _w32os.move_to(random.randint(300, 720), random.randint(160, 430))
+                time.sleep(random.uniform(0.5, 1.5))
+                print("  [faithful] scroll + dwell before submit")
+            except Exception as _e:
+                print(f"  [faithful] dwell failed: {type(_e).__name__}")
         install_sig_hook()   # a reload may have replaced window.fetch
         if submit_rect:
             w32.click_at(submit_rect["x"], submit_rect["y"])
@@ -1781,8 +1869,15 @@ def main():
                         ev(ws, "(() => { const p = document.getElementById('signup-v2-password');"
                                " if (p) { p.focus(); p.select && p.select(); } return true; })()")
                         time.sleep(0.2)
-                        rpc(ws, "Input.insertText", {"text": pwd})
-                        time.sleep(0.3)
+                        if FAITHFUL:
+                            try:
+                                _cdp_type(ws, pwd)
+                                time.sleep(0.2)
+                            except Exception as _e:
+                                print(f"  [faithful] v2 password keys failed: {type(_e).__name__}")
+                        if not FAITHFUL:
+                            rpc(ws, "Input.insertText", {"text": pwd})
+                            time.sleep(0.3)
                         _nv = ev(ws, "document.getElementById('signup-v2-password').value || ''") or ""
                         now = len(_nv) if _nv == pwd else 0
                     except Exception:

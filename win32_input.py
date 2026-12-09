@@ -22,6 +22,7 @@ MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_WHEEL = 0x0800
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
@@ -78,6 +79,57 @@ def _key(vk, up=False):
 def _char(ch):
     inp = INPUT(type=INPUT_KEYBOARD)
     inp.u.ki = KEYBDINPUT(0, ord(ch), KEYEVENTF_UNICODE, 0, None)
+    up = INPUT(type=INPUT_KEYBOARD)
+    up.u.ki = KEYBDINPUT(0, ord(ch), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, None)
+    _send([inp, up])
+
+
+_VK_SHIFT = 16
+_VK_OEM_MINUS = 0xBD
+_SHIFTED = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7",
+    "*": "8", "(": "9", ")": "0", "_": "-", "+": "=", "{": "[", "}": "]",
+    ":": ";", '"': "'", "<": ",", ">": ".", "?": "/", "~": "`", "|": "\\",
+}
+
+
+def type_text_human(text, lo=0.05, hi=0.14):
+    """Type with real virtual-key events (keydown/keypress/keyup), one at a
+    time. Chromium then reports KeyboardEvent.key/code and per-character
+    timing, which a single Input.insertText does not produce at all."""
+    for ch in text:
+        need_shift = False
+        if ch.isalpha():
+            vk = ord(ch.upper())
+            need_shift = ch.isupper()
+        elif ch.isdigit():
+            vk = ord(ch)
+        elif ch in _SHIFTED:
+            base = _SHIFTED[ch]
+            vk = _VK_OEM_MINUS if base == "-" else ord(base.upper())
+            need_shift = True
+        elif ch == " ":
+            vk = 32
+        else:
+            _char(ch)
+            time.sleep(random.uniform(lo, hi))
+            continue
+        if need_shift:
+            _key(_VK_SHIFT)
+            time.sleep(0.012)
+        _key(vk)
+        time.sleep(random.uniform(0.018, 0.05))
+        _key(vk, True)
+        if need_shift:
+            time.sleep(0.012)
+            _key(_VK_SHIFT, True)
+        time.sleep(random.uniform(lo, hi))
+
+
+def wheel(notches):
+    """Vertical wheel; negative scrolls down."""
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.u.mi = MOUSEINPUT(0, 0, int(notches) * 120, MOUSEEVENTF_WHEEL, 0, None)
     _send([inp])
 
 
