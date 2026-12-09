@@ -7,7 +7,10 @@ several windows on the same host look like several different machines.
 import json
 import random
 
-CHROMES = ["157.0.0.0", "156.0.0.0", "155.0.0.0", "154.0.0.0"]
+# the engine on the hosts is WebView2 158.0.4370.61; a UA that says 154-157
+# contradicts the browser reporting it, so keep the reduced form of the
+# real runtime version and nothing else
+CHROMES = ["158.0.0.0"]
 PLATFORMS = ["Win32", "Win32", "Win32", "Win32"]
 # Must match the exit country. These were Brazilian (America/Sao_Paulo etc.) from
 # the Brazil-region build; the pool now exits in the US, and a US residential IP

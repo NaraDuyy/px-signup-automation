@@ -59,9 +59,9 @@ except Exception:
     PROXY = os.environ.get("WV2_PROXY", "")
 _FP_UA = ""      # the UA this window committed to at session start
 CHROME_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-             "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
+             "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-          "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 "
+          "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0 "
           "RobloxNewBrowser Roblox/WinInetRobloxApp/0.747.0.7471481 "
           "(GlobalDist; RobloxDirectDownload) GAMEPADNAVIGATION")
 
@@ -1188,18 +1188,29 @@ def main():
               if (window.__sigHooked) return 'already';
               window.__sigHooked = true;
               window.__sig = [];
-              const push = (u, s) => {
-                try { window.__sig.push({u: String(u).slice(0, 120), s: s}); } catch (e) {}
+              window.__sigAll = [];
+              const push = (u, s, m) => {
+                try {
+                  window.__sig.push({u: String(u).slice(0, 120), s: s});
+                  if (window.__sigAll.length < 60)
+                    window.__sigAll.push({u: String(u).slice(0, 160), s: s, m: m || ''});
+                } catch (e) {}
               };
               const of = window.fetch;
               if (of) {
                 window.fetch = function (...a) {
                   const u = (a[0] && a[0].url) ? a[0].url : a[0];
+                  const _m = (a[1] && a[1].method) || (a[0] && a[0].method) || 'GET';
                   return of.apply(this, a).then(r => {
-                    push(u, r.status);
+                    push(u, r.status, _m);
                     // keep the server's own words: a 4xx on signup/captcha says
                     // exactly why the attempt died, and status alone does not
                     if (r.status >= 400 && /signup|captcha|challenge/i.test(String(u))) {
+                      try {
+                        let h = [];
+                        r.headers.forEach((v, k) => h.push(k + '=' + String(v).slice(0, 80)));
+                        window.__sigHdrs = h.join(' | ').slice(0, 700);
+                      } catch (e) {}
                       try {
                         r.clone().text().then(t => {
                           try { window.__sigBody = String(t).slice(0, 300); } catch (e) {}
@@ -1212,9 +1223,17 @@ def main():
               }
               const oo = XMLHttpRequest.prototype.open;
               const os = XMLHttpRequest.prototype.send;
-              XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; return oo.apply(this, arguments); };
+              XMLHttpRequest.prototype.open = function (m, u) { this.__u = u; this.__m = m; return oo.apply(this, arguments); };
               XMLHttpRequest.prototype.send = function () {
-                this.addEventListener('loadend', () => { try { push(this.__u, this.status); } catch (e) {} });
+                this.addEventListener('loadend', () => {
+                  try {
+                    push(this.__u, this.status, this.__m);
+                    if (this.status >= 400 && /signup|captcha|challenge/i.test(String(this.__u))) {
+                      window.__sigHdrs = String(this.getAllResponseHeaders() || '').slice(0, 700);
+                      window.__sigBody = String(this.responseText || '').slice(0, 300);
+                    }
+                  } catch (e) {}
+                });
                 return os.apply(this, arguments);
               };
               return 'hooked';
@@ -1294,9 +1313,15 @@ def main():
                     _code = 0
             if _code >= 400:
                 _b = ev(ws, "window.__sigBody || ''") or ""
+                _h = ev(ws, "window.__sigHdrs || ''") or ""
+                _all = ev(ws, "(window.__sigAll||[]).slice(-14)"
+                              ".map(x => (x.m||'') + ' ' + x.s + ' ' + String(x.u)"
+                              ".replace(/\\?.*/, '')).join(' ;; ')") or ""
                 print(f"  [sig] signup answered {_code} -> "
                       f"refused at +{time.time() - t0:.0f}s"
-                      + (f" | body={_b[:200]}" if _b else ""), flush=True)
+                      + (f" | body={_b[:200]}" if _b else "")
+                      + (f" | hdrs={_h[:300]}" if _h else ""), flush=True)
+                print(f"  [reqs] {_all[:900]}", flush=True)
                 return None, "refused_%d" % _code
             # NOTE: only a real status is actionable. Aborting when the signup
             # request has not appeared yet killed attempts that would have
@@ -1742,6 +1767,16 @@ def main():
         except Exception:
             rpc(ws, "Network.setUserAgentOverride", {"userAgent": _FP_UA or CHROME_UA})
         print("UA re-asserted (same as session start)")
+        # a token set on the wrong domain, or never elevated, looks the same
+        # from outside: record the inventory (names/domains only, no values)
+        try:
+            _ck = rpc(ws, "Network.getAllCookies") or {}
+            _names = ["%s@%s%s" % (_c.get("name"), _c.get("domain"),
+                                   "|S" if _c.get("secure") else "")
+                      for _c in (_ck.get("cookies") or [])]
+            print(f"  [cookies] {len(_names)}: " + ", ".join(_names[:20]), flush=True)
+        except Exception as _e:
+            print(f"  [cookies] failed: {type(_e).__name__}", flush=True)
         w32.pause("short")
         if FAITHFUL:
             # behave like someone re-reading the form before submitting

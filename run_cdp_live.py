@@ -360,7 +360,29 @@ def exit_ip(proxy, sess, ttl=900):
     return ip
 
 
+_SESS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def sticky_line(url):
+    """dc_unlim hands out a new exit on every request; only a -session-<id>
+    username pins one. With a plain username the page and the challenge token
+    are minted from one address and the signup POST leaves from another, which
+    is refused 2-3 s later. One id per attempt = one address for the attempt.
+    """
+    if not url or "-session-" in url or "@" not in url:
+        return url
+    try:
+        scheme, rest = url.split("://", 1)
+        userpass, hostport = rest.rsplit("@", 1)
+        user, pwd = userpass.split(":", 1)
+        sid = "".join(random.choice(_SESS_ALPHABET) for _ in range(10))
+        return f"{scheme}://{user}-session-{sid}:{pwd}@{hostport}"
+    except Exception:
+        return url
+
+
 def run_attempt(slot, proxy, seed):
+    proxy = sticky_line(proxy)
     port = 9240 + slot
     # One profile per slot, reused for every attempt. A timestamped tag created a
     # fresh profile per attempt (3086 dirs / ~53 GB on a 80 GB guest, which filled
