@@ -874,7 +874,32 @@ def main():
     pwd = os.environ.get("SIGNUP_PASSWORD") or rand_password()
     b_gender = os.environ.get("SIGNUP_GENDER") or _r.choice(["Male", "Female"])
     print(f"identity: {user} / pwd {len(pwd)} chars / "
-          f"{b_month} {b_day} {b_year} / {b_gender}")
+          f"{b_month} {b_day} {b_year} / {b_gender} / same_as_user={pwd.lower() == user.lower()}")
+
+    def _shape(s):
+        s = s or ""
+        return f"{len(s)}:{s[:2]}..{s[-2:]}" if len(s) > 4 else f"{len(s)}:{s}"
+
+    def _fields(tag):
+        try:
+            u = ev(ws, "(document.getElementById('signup-username')||{}).value || ''") or ""
+            p = ev(ws, "(document.getElementById('signup-password')||document.getElementById('signup-v2-password')||{}).value || ''") or ""
+            print(f"  [fields:{tag}] user={_shape(u)} pwd={_shape(p)} "
+                  f"want_user={_shape(user)} want_pwd={_shape(pwd)}")
+        except Exception as exc:
+            print(f"  [fields:{tag}] failed {type(exc).__name__}")
+
+    def _set_value(el_id, text):
+        """Write a value the React-way: native setter + input/change events."""
+        js = ("(() => { const el = document.getElementById(" + repr(el_id) + ");"
+              " if (!el) return '';"
+              " const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')"
+              " || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+              " d.set.call(el, " + repr(text) + ");"
+              " el.dispatchEvent(new Event('input', {bubbles:true}));"
+              " el.dispatchEvent(new Event('change', {bubbles:true}));"
+              " return el.value; })()")
+        return ev(ws, js) or ""
 
     def cookie_now():
         try:
@@ -1352,6 +1377,7 @@ def main():
             break
         print(f"  username attempt {attempt+1}: empty, retrying")
     print(f"username typed: {uval}")
+    _fields("after_user")
 
     # 3) gender -- OS click on the random gender's control
     g = False
@@ -1409,6 +1435,17 @@ def main():
             w32.press_key(w32.VK_BACK)
             w32.type_text(pwd)
             w32.pause("short")
+            _fields("after_pwd_os")
+            # The OS click meant for the password box can land on the username
+            # input: that box is then cleared and the PASSWORD is typed into it,
+            # so both fields end up holding the password and Roblox answers
+            # "Password shouldn't match username". Put the name back first.
+            u_now = ev(ws, "document.getElementById('signup-username').value") or ""
+            if u_now != user:
+                _set_value("signup-username", user)
+                u_now = ev(ws, "document.getElementById('signup-username').value") or ""
+                print(f"  username restored after stray click: {u_now == user}")
+                _fields("after_user_repair")
             pval = ev(ws, "document.getElementById('signup-password').value") or ""
             if pval and pval != pwd:
                 # The click that should focus the password box can land on the
@@ -1450,6 +1487,20 @@ def main():
         if not plen:
             print("  password field stayed empty; abandoning this window")
             return 3
+        # final gate: both fields must hold exactly what we generated, or the
+        # submit is guaranteed to bounce with "Password shouldn't match username"
+        _u = ev(ws, "document.getElementById('signup-username').value") or ""
+        _p = ev(ws, "document.getElementById('signup-password').value") or ""
+        if _u != user:
+            _set_value("signup-username", user)
+            _u = ev(ws, "document.getElementById('signup-username').value") or ""
+        if _p != pwd:
+            _set_value("signup-password", pwd)
+            _p = ev(ws, "document.getElementById('signup-password').value") or ""
+        if _u != user or _p != pwd:
+            print(f"  identity not settled (user_ok={_u == user}, pwd_ok={_p == pwd}); abandoning window")
+            return 3
+        _fields("pre_submit")
         rob = wait_cookie(6)
         if rob:
             save_account(rob)
