@@ -1023,8 +1023,19 @@ def main():
               if (of) {
                 window.fetch = function (...a) {
                   const u = (a[0] && a[0].url) ? a[0].url : a[0];
-                  return of.apply(this, a).then(r => { push(u, r.status); return r; })
-                                          .catch(e => { push(u, -1); throw e; });
+                  return of.apply(this, a).then(r => {
+                    push(u, r.status);
+                    // keep the server's own words: a 4xx on signup/captcha says
+                    // exactly why the attempt died, and status alone does not
+                    if (r.status >= 400 && /signup|captcha|challenge/i.test(String(u))) {
+                      try {
+                        r.clone().text().then(t => {
+                          try { window.__sigBody = String(t).slice(0, 300); } catch (e) {}
+                        }).catch(() => {});
+                      } catch (e) {}
+                    }
+                    return r;
+                  }).catch(e => { push(u, -1); throw e; });
                 };
               }
               const oo = XMLHttpRequest.prototype.open;
@@ -1110,8 +1121,10 @@ def main():
                 except Exception:
                     _code = 0
             if _code >= 400:
+                _b = ev(ws, "window.__sigBody || ''") or ""
                 print(f"  [sig] signup answered {_code} -> "
-                      f"refused at +{time.time() - t0:.0f}s", flush=True)
+                      f"refused at +{time.time() - t0:.0f}s"
+                      + (f" | body={_b[:200]}" if _b else ""), flush=True)
                 return None, "refused_%d" % _code
             # NOTE: only a real status is actionable. Aborting when the signup
             # request has not appeared yet killed attempts that would have

@@ -329,6 +329,37 @@ def classify(text):
     return "other"
 
 
+_IP_CACHE = {}
+_IP_LOCK = threading.Lock()
+
+
+def exit_ip(proxy, sess, ttl=900):
+    """The IP Roblox actually sees for this line.
+
+    The jsonl used to record only the session token, so "same pool, worse
+    answer" could not be told apart from "the pool moved under us": every
+    refusal was unattributable to an address. One tiny request per line,
+    cached for the line's life, makes the address part of the record.
+    """
+    now = time.time()
+    with _IP_LOCK:
+        hit = _IP_CACHE.get(sess)
+    if hit and now - hit[1] < ttl:
+        return hit[0]
+    ip = ""
+    try:
+        import requests as _rq
+
+        r = _rq.get("http://api.ipify.org?format=json", timeout=6,
+                    proxies={"http": proxy, "https": proxy})
+        ip = r.json().get("ip", "")
+    except Exception:
+        ip = ""
+    with _IP_LOCK:
+        _IP_CACHE[sess] = (ip, now)
+    return ip
+
+
 def run_attempt(slot, proxy, seed):
     port = 9240 + slot
     # One profile per slot, reused for every attempt. A timestamped tag created a
@@ -355,6 +386,7 @@ def run_attempt(slot, proxy, seed):
     reg = m_reg.group(1).upper() if m_reg else "??"
     m_ses = re.search(r"session-([a-z0-9]+)", proxy) or re.search(r"-sess-([a-z0-9]+)", proxy)
     sess = m_ses.group(1) if m_ses else "?"
+    ip = exit_ip(proxy, sess)
     t0 = time.time()
 
     host = subprocess.Popen(
@@ -448,9 +480,9 @@ def run_attempt(slot, proxy, seed):
             STATS["created"] += 1
         with open(OUT, "a", encoding="utf-8") as f:
             f.write(json.dumps({"slot": slot, "kind": kind, "ok": ok, "user": user,
-                                "seed": seed, "exit": reg, "sess": sess, "dur_s": dur,
-                                "ts": time.time()}) + "\n")
-        print(f"  w{slot}: {kind:10s} {dur:6.1f}s {reg}/{sess}" + (f" -> {user}" if ok else ""),
+                                "seed": seed, "exit": reg, "sess": sess, "ip": ip,
+                                "dur_s": dur, "ts": time.time()}) + "\n")
+        print(f"  w{slot}: {kind:10s} {dur:6.1f}s {reg}/{sess}/{ip or '-'}" + (f" -> {user}" if ok else ""),
               flush=True)
     return ok, kind
 

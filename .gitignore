@@ -158,3 +158,11 @@ zf_users_cache.json
 .rental_sync.lock
 ab_bat.tmp
 *.tmp
+
+# local credential-bearing helpers and scratch profiles (never commit)
+fix_cred.py
+vp_credtest.py
+vp_refill_remote.py
+_direct_profile/
+_dump_profile/
+direct_page.png
