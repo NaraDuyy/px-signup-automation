@@ -128,6 +128,41 @@ def hlog(msg):
         pass
 
 
+def _seed_from_template():
+    """Copy a real app profile (device identity) into a fresh profile dir.
+
+    The native client keeps one long-lived WebView2 profile per account, and its
+    cookie jar carries RBXEventTrackerV2 (rbxid/rbxuid/browserid) — the device
+    identity the site already knows. Our fleet otherwise starts every attempt
+    with an empty jar. Account-bound cookies are dropped so the seeded identity
+    is a device, not a login.
+    """
+    tpl = os.environ.get("WV2_TEMPLATE", "")
+    if not tpl or not os.path.isdir(tpl):
+        return
+    try:
+        if os.path.isdir(USER_DATA) and os.listdir(USER_DATA):
+            return
+        import shutil as _sht
+        _sht.copytree(tpl, USER_DATA, dirs_exist_ok=True)
+        ck = os.path.join(USER_DATA, "Default", "Network", "Cookies")
+        dropped = 0
+        if os.path.exists(ck):
+            import sqlite3 as _sq
+            for name in (".ROBLOSECURITY", "ARID", "RBXSessionTracker",
+                         "RBXPaymentsFlowContext", "GuestData"):
+                try:
+                    con = _sq.connect(ck)
+                    dropped += con.execute("delete from cookies where name=?", (name,)).rowcount
+                    con.commit()
+                    con.close()
+                except Exception:
+                    pass
+        hlog(f"profile seeded from template (auth cookies dropped={dropped})")
+    except Exception as e:
+        hlog(f"template seed failed: {type(e).__name__}: {str(e)[:120]}")
+
+
 def _dpi_aware():
     """Make WinForms units and UIA rects both physical pixels, so a 620x460
     window really is 620x460 and the challenge button stays on-screen."""
@@ -208,6 +243,7 @@ class Host:
                 opts.AdditionalBrowserArguments += " " + extra
                 hlog(f"extra args: {extra}")
             hlog("DIRECT connection (no proxy)")
+        _seed_from_template()
         self.env = CoreWebView2Environment.CreateAsync(
             None, USER_DATA, opts).GetAwaiter().GetResult()
         hlog("environment created")

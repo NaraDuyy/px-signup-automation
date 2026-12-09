@@ -36,6 +36,8 @@ STATS = {"attempts": 0, "created": 0, "cdp_dead": 0, "host_gone": 0,
 
 
 def proxies():
+    if os.environ.get("DIRECT") == "1":
+        return [""]                      # home connection, no proxy at all
     p = HERE / "proxy.txt"
     rows = [l.strip() for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()] if p.exists() else []
     if os.environ.get("PREFER_BR") == "1":        # legacy: pin the pool to BR
@@ -422,7 +424,11 @@ def run_attempt(slot, proxy, seed):
                        # navigates, so the document an anti-bot script samples
                        # at start already carries the session's fingerprint
                        "WV2_START_URL": "about:blank",
-                       "WV2_PROXY": proxy, "WV2_SEED": seed}),
+                       "WV2_PROXY": proxy, "WV2_SEED": seed,
+                       # clean_env() drops WV2_* by default; the profile
+                       # template has to survive that sweep or the host starts
+                       # from an empty cookie jar again
+                       "WV2_TEMPLATE": os.environ.get("WV2_TEMPLATE", "")}),
         stdout=open(HERE / f"live_{slot}_host.log", "w"), stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     job = _make_job()
