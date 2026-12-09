@@ -322,7 +322,10 @@ def classify(text):
         return "refusal"
     if "no answer" in text:
         return "no_answer"
-    if "ConnectionError" in text or "10061" in text or "Max retries exceeded" in text:
+    # NB: a bare "10061" used to match inside account names (SilverPhoenix510061)
+    # and tagged healthy attempts as host failures. Require the WinSock context.
+    if ("ConnectionError" in text or "WinError 10061" in text
+            or "actively refused" in text or "Max retries exceeded" in text):
         return "host_gone"
     if "host did not boot" in text:
         return "host_gone"
