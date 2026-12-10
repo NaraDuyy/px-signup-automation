@@ -237,3 +237,15 @@ convert and cannot clear the in-page hold.
 Rule: call a solver only when `eligibleMethods` is non-empty (a real challenge).
 `px_classify.py` returns `spend_ok` for exactly that, and `PX_MINT_GATED=1`
 stops `base_driver` minting while the recent decisions are blocks.
+
+## The 403 is truthful (no hidden creation)
+
+Three signup POSTs through the pool, all answered `403 captchav2`, and the exact
+usernames were then checked against the public API at +2 s and +12 s:
+
+- `users/v1/usernames/users` returned no `data` entry (no id) at either check
+- `auth/v1/usernames/validate` still answered `code 0 "Username is valid"` (i.e. available)
+
+So a captchav2 refusal does not conceal a created account. Verification must still
+be by API rather than by status code, because the reverse case - a 200 whose write
+is delayed - is the one worth catching.
