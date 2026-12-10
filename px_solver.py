@@ -4,7 +4,7 @@ YesCaptcha has no PerimeterX task type, and CapSolver's PX page is "Coming Soon"
 so this speaks to the vendors that actually sell _px3 solves:
 
   capzy    POST https://api.capzy.ai/createTask         AntiPerimeterXTask   $3.00/1k  proxy required
-  solvehub POST https://tiam.codes/v1/tasks             perimeterx           $1.00/1k  proxy required
+  solvehub POST https://tiam.codes/v1/tasks             perimeterx           $1.50/1k  proxy required  (metered 2026-12-10: $0.0015 per solve)
   halva    POST https://halva.life/api/solve            PerimeterXProxyless  $0.50/1k  proxy optional
   halva_hold POST https://halva.life/api/solve          PerimeterXHoldProxyless $1.00/1k
 
