@@ -249,3 +249,21 @@ usernames were then checked against the public API at +2 s and +12 s:
 So a captchav2 refusal does not conceal a created account. Verification must still
 be by API rather than by status code, because the reverse case - a 200 whose write
 is delayed - is the one worth catching.
+
+## What the user actually sees (photographed, not inferred)
+
+A real Chrome on the datacenter exit, driven over CDP, renders the classic form
+and, on Sign Up, a PX modal:
+
+- title "Verify you're human", body "Hold the button to confirm you're human."
+- a blue **Press and hold** button and a reference id, no selectable DOM node
+  (canvas-drawn: `innerText` contains the string, no element does)
+- a 9 s trusted press (`Input.dispatchMouseEvent`, tremor every 0.4 s) fills the
+  progress bar and then answers **"Please try again"**; the modal stays
+
+Repeating it with freshly minted `_px3`/`_pxvid`/`pxcts` planted in the same
+browser on the same exit brings the modal back with a **new reference id**.
+So a solver credit does not remove the page-level hold: the browser is still
+needed to face it, and the hold is what fails - not the cookie.
+
+Screenshots: px_hold_widget.png, px_hold_try_again.png, px_hold_with_tiam_cookies.png
