@@ -51,8 +51,26 @@ PORT = int(os.environ.get("WV2_PORT", "9225"))
 USER_DATA = os.environ.get("WV2_PROFILE",
                             os.path.join(os.environ.get("LOCALAPPDATA") or os.environ.get("TEMP") or _HERE, "wv2_profile"))
 URL = os.environ.get("WV2_START_URL", "https://www.roblox.com/createaccount")
+def _wv2_build():
+    """WebView2 runtime version actually installed on this host.
+
+    PX reads both navigator.userAgent and the client hints; asserting a Chrome/Edge
+    version that differs from the runtime is a self-inflicted inconsistency, so the
+    UA is built from the installed build instead of a hard-coded one.
+    """
+    base = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                        "Microsoft", "EdgeWebView", "Application")
+    try:
+        vs = [d for d in os.listdir(base) if d[:1].isdigit()]
+        if vs:
+            return max(vs, key=lambda s: [int(x) for x in s.split(".") if x.isdigit()][:3])
+    except Exception:
+        pass
+    return "158.0.4370.61"
+
+_WV2V = _wv2_build()
 APP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-          "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36 Edg/157.0.0.0 "
+          f"(KHTML, like Gecko) Chrome/{_WV2V} Safari/537.36 Edg/{_WV2V} "
           "RobloxNewBrowser Roblox/WinInetRobloxApp/0.747.0.7471481 "
           "(GlobalDist; RobloxDirectDownload) GAMEPADNAVIGATION")
 
