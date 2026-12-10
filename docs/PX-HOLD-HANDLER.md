@@ -267,3 +267,20 @@ So a solver credit does not remove the page-level hold: the browser is still
 needed to face it, and the hold is what fails - not the cookie.
 
 Screenshots: px_hold_widget.png, px_hold_try_again.png, px_hold_with_tiam_cookies.png
+
+## The minted cookie does reach the signup request
+
+Chain measured end to end with a real Chromium jar on the datacenter exit:
+
+1. solver returns `_px3` (651 B), `_pxvid` (36 B), `pxcts` (237 B)
+2. `Network.setCookie` -> success for all three; `Network.getCookies` for the form
+   URL lists all three on `.roblox.com`
+3. the POST the page issues carries a **1415-byte Cookie header containing all three**
+   (read from `requestWillBeSentExtraInfo`; `requestWillBeSent` omits Cookie, which is
+   why an earlier read looked like an empty header)
+4. answer is still `403`, `rblx-challenge-type: captchav2`, `MODE_INVALID`,
+   empty `redemptionToken`, zero `eligibleMethods`
+
+So the injection is not the failure point: the token is on the wire and unused.
+`base_driver`/`stealth_driver` now read the jar back and print `verified=N/M`
+instead of assuming the plant worked.
