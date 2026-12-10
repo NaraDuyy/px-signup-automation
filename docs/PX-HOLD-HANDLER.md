@@ -284,3 +284,28 @@ Chain measured end to end with a real Chromium jar on the datacenter exit:
 So the injection is not the failure point: the token is on the wire and unused.
 `base_driver`/`stealth_driver` now read the jar back and print `verified=N/M`
 instead of assuming the plant worked.
+
+## What the solver actually returns, and the full-replay arm
+
+`GET /v1/tasks/{id}` -> `solution` contains: `cookies` (9 of them, including the
+site's own session cookies `GuestData`, `RBXSource`, `RBXcb`, `rbx-ip2` and the
+`RBXEventTrackerV2`), `ip`, `useragent`, and `value: ""`. There is **no header
+token** - the cookie set is the whole artifact, so a "plant the cookies"
+integration is not dropping a second token.
+
+Two things we did not replay before, and one of them mattered:
+
+| arm | replay | result |
+|---|---|---|
+| cookie-only | 3 anti-bot cookies planted, desktop Chrome | 403 `captchav2` |
+| full replay | all 9 cookies + `Emulation.setUserAgentOverride` to the solver's own UA | 403 `captchav2`, same body |
+
+The solver's `ip` did match our proxy egress (/16 of the bridge exit), so the
+token was minted on our exit - IP binding is not the problem. Replaying the UA
+changed nothing either. What remains is the metadata: `shouldAnalyze:false`,
+`eligibleMethods:[]`, `redemptionToken:""` - a refusal with no redemption path.
+
+Note for integration hygiene: the driver plants *every* cookie the solver
+returns, including `GuestData`/`RBXSource`/`rbx-ip2` from a foreign browser
+session, over a page that already has its own. Planting only the anti-bot three
+is the cleaner default; not measured either way, because both arms refuse.
