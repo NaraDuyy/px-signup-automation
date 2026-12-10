@@ -674,6 +674,96 @@ switch ($Mode) {
     L 'END'
   }
 
+  'gp1' {
+    $c = Get-NetTCPConnection -LocalPort 9999 -State Listen -ErrorAction SilentlyContinue
+    if ($c) { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }
+    schtasks /end /tn px_vg5 2>$null | Out-Null
+    Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    Start-Sleep -Seconds 3
+    Start-Process 'schtasks.exe' -ArgumentList '/run /tn px_vg5' -WindowStyle Hidden
+    Start-Sleep -Seconds 9
+    L ('pad_listen=' + [bool](Get-NetTCPConnection -LocalPort 9999 -State Listen -ErrorAction SilentlyContinue))
+    if (-not (NewClient)) { L 'END'; break }
+    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
+    Start-Sleep -Milliseconds 700
+    L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
+    Start-Sleep -Seconds 1
+    if (-not (Focus)) { L 'END'; break }
+    . 'C:\px-signup\padcmd.ps1'
+    Shot 'gp0.png'
+    L ('a=' + ((Pad A) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'gp1.png'
+    [void](Pad DOWN1); Start-Sleep -Milliseconds 900
+    [void](Pad DOWN1); Start-Sleep -Milliseconds 900
+    Shot 'gp2.png'
+    L ('a2=' + ((Pad A) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'gp3.png'
+    L 'END'
+  }
+
+  'gpx' {
+    if (-not (Focus)) { L 'END'; break }
+    . 'C:\px-signup\padcmd.ps1'
+    L ('x=' + ((Pad X) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'gx1.png'
+    L ('a=' + ((Pad A) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'gx2.png'
+    L 'END'
+  }
+
+  'gp3' {
+    if (-not (Get-NetTCPConnection -LocalPort 9999 -State Listen -ErrorAction SilentlyContinue)) {
+      Start-Process 'schtasks.exe' -ArgumentList '/run /tn px_vg5' -WindowStyle Hidden
+      Start-Sleep -Seconds 10
+    }
+    if (-not (NewClient)) { L 'END'; break }
+    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
+    Start-Sleep -Milliseconds 700
+    L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
+    Start-Sleep -Seconds 1
+    if (-not (Focus)) { L 'END'; break }
+    . 'C:\px-signup\padcmd.ps1'
+    Shot 'h0.png'
+    L ('a=' + ((Pad A) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'h1.png'
+    L ('d1=' + ((Pad DOWN1) -join ' '))
+    Start-Sleep -Milliseconds 900
+    L ('d2=' + ((Pad DOWN1) -join ' '))
+    Start-Sleep -Milliseconds 1000
+    Shot 'h2.png'
+    L ('a2=' + ((Pad A) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'h3.png'
+    L 'END'
+  }
+
+  'scantest' {
+    if (-not (Focus)) { L 'END'; break }
+    L ('scan=' + [UI3]::TypeScan('abcdefgh'))
+    Start-Sleep -Milliseconds 1200
+    Shot 's1.png'
+    L ('uni=' + [UI3]::TypeScanUni('ijklmnop'))
+    Start-Sleep -Milliseconds 1200
+    Shot 's2.png'
+    L 'END'
+  }
+
+  'padX' {
+    if (-not (Focus)) { L 'END'; break }
+    . 'C:\px-signup\padcmd.ps1'
+    L ('x=' + ((Pad X) -join ' '))
+    Start-Sleep -Milliseconds 2500
+    Shot 'px1.png'
+    L 'END'
+  }
+
   'shot' {
     if (Focus) { Shot 'f_now.png' }
     L 'END'
