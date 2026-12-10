@@ -17,6 +17,11 @@ public class UI3
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO gti);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint to, bool on);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
@@ -140,6 +145,16 @@ public class UI3
         SendInput(2, a, Marshal.SizeOf(typeof(INPUT)));
     }
 
+    public static void KeyCtrl(byte vk)
+    {
+        INPUT[] a = new INPUT[4];
+        a[0].type = 1; a[0].u.ki.wVk = 0x11; a[0].u.ki.dwFlags = 0;
+        a[1].type = 1; a[1].u.ki.wVk = vk; a[1].u.ki.dwFlags = 0;
+        a[2].type = 1; a[2].u.ki.wVk = vk; a[2].u.ki.dwFlags = 2;
+        a[3].type = 1; a[3].u.ki.wVk = 0x11; a[3].u.ki.dwFlags = 2;
+        SendInput(4, a, Marshal.SizeOf(typeof(INPUT)));
+    }
+
     public static string Focus(IntPtr hwnd)
     {
         uint pid;
@@ -149,6 +164,30 @@ public class UI3
         bool ok = GetGUIThreadInfo(tid, ref g);
         POINT p; GetCursorPos(out p);
         return "fg=" + (GetForegroundWindow() == hwnd) + " ok=" + ok + " focusHwnd=" + g.hwndFocus + " activeHwnd=" + g.hwndActive + " cursor=" + p.x + "," + p.y;
+    }
+
+    public static bool HasCaret(string cls)
+    {
+        IntPtr h = FindWindowByClass(cls);
+        if (h == IntPtr.Zero) return false;
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        GUITHREADINFO g = new GUITHREADINFO();
+        g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref g)) return false;
+        return (g.hwndCaret != IntPtr.Zero) || ((g.flags & 1) != 0);
+    }
+
+    public static string CaretInfo(string cls)
+    {
+        IntPtr h = FindWindowByClass(cls);
+        if (h == IntPtr.Zero) return "nocaret";
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        GUITHREADINFO g = new GUITHREADINFO();
+        g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref g)) return "nogti";
+        return "caret=" + g.hwndCaret + " flags=" + g.flags + " rc=" + g.rcCaret.l + "," + g.rcCaret.t + "," + g.rcCaret.r + "," + g.rcCaret.b;
     }
 
     public static int HideConsoles()
@@ -184,13 +223,26 @@ public class UI3
         IntPtr h = FindWindowByClass(cls);
         if (h == IntPtr.Zero) return false;
         if (IsIconic(h)) { ShowWindow(h, 9); System.Threading.Thread.Sleep(900); }
-        for (int i = 0; i < 8; i++)
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        uint cur = GetCurrentThreadId();
+        for (int i = 0; i < 12; i++)
         {
+            SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
+            AttachThreadInput(cur, tid, true);
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            AttachThreadInput(cur, tid, false);
+            System.Threading.Thread.Sleep(250);
             if (GetForegroundWindow() == h) return true;
-            SwitchToThisWindow(h, true);
-            System.Threading.Thread.Sleep(350);
         }
         return GetForegroundWindow() == h;
+    }
+
+    public static void Topmost(string cls, bool on)
+    {
+        IntPtr h = FindWindowByClass(cls);
+        if (h != IntPtr.Zero) SetWindowPos(h, (IntPtr)(on ? -1 : -2), 0, 0, 0, 0, 0x0001 | 0x0002);
     }
 
     public static void Maximize(string cls)
