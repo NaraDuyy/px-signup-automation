@@ -73,6 +73,79 @@ function Verify {
 
 switch ($Mode) {
 
+  'pulse' {
+    if (-not (Focus)) { L 'END'; break }
+    [UI3]::ClickVD(680, 424, 250)
+    Start-Sleep -Milliseconds 700
+    [UI3]::ClickVD(680, 424, 300)
+    Start-Sleep -Milliseconds 600; Shot 'u1.png'
+    Start-Sleep -Milliseconds 1400; Shot 'u2.png'
+    Start-Sleep -Milliseconds 2000; Shot 'u3.png'
+    Start-Sleep -Milliseconds 3000; Shot 'u4.png'
+    L 'END'
+  }
+
+  { $Mode -like 'v:*' } {
+    $txt = ($Mode -split ':', 2)[1]
+    if (-not (Focus)) { L 'END'; break }
+    & cmd.exe /c "echo $txt| clip"
+    Start-Sleep -Milliseconds 500
+    [UI3]::KeyCtrl(0x41)
+    Start-Sleep -Milliseconds 250
+    [UI3]::KeyCtrl(0x56)
+    Start-Sleep -Milliseconds 900
+    L ('pasted=' + $txt + ' focus=' + [UI3]::Focus([IntPtr][UI3]::FindWindowByClass('WINDOWSCLIENT')))
+    Shot 'v_out.png'
+    L 'END'
+  }
+
+  { $Mode -like 's:*' } {
+    $txt = ($Mode -split ':', 2)[1]
+    if (-not (Focus)) { L 'END'; break }
+    $n = [int]0
+    foreach ($ch in $txt.ToCharArray()) {
+      $n += [UI3]::TypeScanUni([string]$ch)
+      Start-Sleep -Milliseconds 320
+    }
+    L ('slow_typed=' + $n + '/' + $txt.Length)
+    Start-Sleep -Milliseconds 600
+    Shot 's_out.png'
+    L 'END'
+  }
+
+  { $Mode -like 'c:*' } {
+    $p = $Mode -split ':'
+    $x = [int]$p[1]; $y = [int]$p[2]
+    $h = 250; if ($p.Count -gt 3) { $h = [int]$p[3] }
+    if (-not (Focus)) { L 'END'; break }
+    [UI3]::ClickVD($x, $y, $h)
+    Start-Sleep -Milliseconds 1200
+    L "click=$x,$y,$h"
+    Shot ("c_${x}_${y}.png")
+    L 'END'
+  }
+
+  { $Mode -like 't:*' } {
+    $txt = ($Mode -split ':', 2)[1]
+    if (-not (Focus)) { L 'END'; break }
+    L ('typed=' + [UI3]::TypeScanUni($txt) + ' ' + $txt)
+    Start-Sleep -Milliseconds 900
+    Shot 't_out.png'
+    L 'END'
+  }
+
+  { $Mode -like 'k:*' } {
+    $vk = [Convert]::ToInt32(($Mode -split ':')[1], 16)
+    if (-not (Focus)) { L 'END'; break }
+    [UI3]::ScanKey([uint16]$vk, $true, $false)
+    Start-Sleep -Milliseconds 60
+    [UI3]::ScanKey([uint16]$vk, $false, $false)
+    Start-Sleep -Milliseconds 1200
+    L ('key=' + $vk)
+    Shot 'k_out.png'
+    L 'END'
+  }
+
   'fill' {
     if (-not (NewClient)) { L 'END'; break }
     if (-not (Focus)) { Shot 'f_nofocus.png'; L 'END'; break }
