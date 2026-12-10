@@ -647,10 +647,38 @@ def main():
                 return rob
         return None
 
+    _seen_bs = set()
+
+    def note_blockscript():
+        """PX hands a solver nothing to work with unless it serves a real block page.
+
+        A block page loads captcha.px-cdn.net/.../captcha.js?a=&u=&v=&m=&b=&h=, and
+        b/h are signed over the blocked request. We normally get the challenge widget
+        and a JSON refusal instead, so a hit here means the door changed and the
+        hold-specific solver becomes aimable at our session.
+        """
+        try:
+            urls = ev(ws, """(function(){try{
+              return performance.getEntriesByType('resource').map(function(e){return e.name})
+                .filter(function(n){return n.indexOf('captcha.px-cdn.net')>=0}).slice(0,3);
+            }catch(e){return []}})()""") or []
+        except Exception:
+            return
+        for u in urls:
+            if not u or u in _seen_bs:
+                continue
+            _seen_bs.add(u)
+            print(f"    BLOCK_PAGE captured blockScript={u[:180]}", flush=True)
+            try:
+                with open("px_blockpages.jsonl", "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"ts": time.time(), "url": u, "src": "perf"}) + "\n")
+            except Exception:
+                pass
+
     def refusal_kind():
         """Read-only look at the page: 'puzzle', 'unknown_error' or ''."""
         try:
-          return ev(ws, """(function(){
+          kind = ev(ws, """(function(){
           var t = ((document.body && document.body.innerText) || '').toLowerCase();
           if (t.indexOf('unknown error occurred') >= 0) return 'unknown_error';
           if (t.indexOf('start puzzle') >= 0
@@ -669,6 +697,9 @@ def main():
             # a protocol error while the page navigates (e.g. after a successful
             # signup) must not kill the attempt: treat it as "no refusal seen"
             return ""
+        if kind:
+            note_blockscript()
+        return kind
 
     def _hung():
         """Read-only: the form is still up but no visible submit button is enabled

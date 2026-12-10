@@ -1432,6 +1432,20 @@ def main():
                                                  **_d}, default=str) + "\n")
                     except Exception:
                         pass
+                    try:
+                        from px_classify import blockscript as _bsf
+                        _bs = _bsf(_b)
+                    except Exception:
+                        _bs = ""
+                    if _bs:
+                        print(f"  [px] BLOCK_PAGE captured blockScript={_bs[:180]}",
+                              flush=True)
+                        try:
+                            with open("px_blockpages.jsonl", "a", encoding="utf-8") as _f:
+                                _f.write(json.dumps({"ts": time.time(), "url": _bs,
+                                                     "src": "body", "code": _code}) + "\n")
+                        except Exception:
+                            pass
                 except Exception as _e:
                     print(f"  [px] classify failed: {type(_e).__name__}", flush=True)
                 dom_dump("after-403")

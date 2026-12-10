@@ -16,8 +16,24 @@ Nothing here prints credentials or cookies.
 """
 import base64
 import json
+import re
 
 BLOCK_MODES = {"CAPTCHA_MODE_INVALID", "CAPTCHA_MODE_UNKNOWN"}
+BLOCKSCRIPT_RE = re.compile(r"https://captcha\.px-cdn\.net/[^\"'\s<>\\]+")
+
+
+def blockscript(body=""):
+    """The signed blockScript URL from a PX block page, or ''.
+
+    Only a real block page carries ?a=&u=&v=&m=&b=&h=; `b`/`h` are an HMAC over the
+    blocked request and cannot be synthesised, so this URL is the one artifact that
+    makes a hold-specific solver (halva PerimeterXHoldProxyless) usable at all.
+    Our flow normally gets a challenge widget and a JSON refusal instead, so seeing
+    one of these is the signal that the door changed.
+    """
+    m = BLOCKSCRIPT_RE.search(body or "")
+    return m.group(0) if m else ""
+
 SOLVER_HINTS = {
     # challenge type -> (what to do first, what to buy if that fails)
     "captchav2": ("solve_token", "$1/1k token solve (solvehub/halva)"),
