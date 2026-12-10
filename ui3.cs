@@ -92,6 +92,38 @@ public class UI3
         System.Threading.Thread.Sleep(120);
     }
 
+    // Scan-only events (wVk = 0 + SCAN) are ignored by engines that read virtual-key
+    // codes; this sends a genuine VK key event instead.
+    public static void VkKey(ushort vk, bool down)
+    {
+        INPUT[] a = new INPUT[1];
+        a[0].type = 1;
+        a[0].u.ki.wVk = vk;
+        a[0].u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+        a[0].u.ki.dwFlags = down ? 0u : 0x0002u;
+        SendInput(1, a, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static int VkType(string s)
+    {
+        int n = 0;
+        foreach (char ch in s)
+        {
+            short vk = VkKeyScan(ch);
+            if (vk == -1) continue;
+            ushort key = (ushort)(vk & 0xFF);
+            bool shift = (((vk >> 8) & 1) != 0);
+            if (shift) VkKey(0x10, true);
+            VkKey(key, true);
+            System.Threading.Thread.Sleep(28);
+            VkKey(key, false);
+            if (shift) VkKey(0x10, false);
+            System.Threading.Thread.Sleep(42);
+            n++;
+        }
+        return n;
+    }
+
     public static void ScanKey(ushort vk, bool down, bool shift)
     {
         uint sc = MapVirtualKey(vk, 0);
@@ -126,14 +158,17 @@ public class UI3
     {
         int n = TypeScan(s);
         System.Threading.Thread.Sleep(120);
-        INPUT[] buf = new INPUT[s.Length * 2];
-        int i = 0;
+        // One SendInput per character. Batching them (the old behaviour) is why a
+        // field took exactly one character: the engine consumes one key per frame
+        // and drops the rest of the burst.
         foreach (char ch in s)
         {
-            buf[i].type = 1; buf[i].u.ki.wVk = 0; buf[i].u.ki.wScan = (ushort)ch; buf[i].u.ki.dwFlags = 0x0004; i++;
-            buf[i].type = 1; buf[i].u.ki.wVk = 0; buf[i].u.ki.wScan = (ushort)ch; buf[i].u.ki.dwFlags = 0x0006; i++;
+            INPUT[] buf = new INPUT[2];
+            buf[0].type = 1; buf[0].u.ki.wVk = 0; buf[0].u.ki.wScan = (ushort)ch; buf[0].u.ki.dwFlags = 0x0004;
+            buf[1].type = 1; buf[1].u.ki.wVk = 0; buf[1].u.ki.wScan = (ushort)ch; buf[1].u.ki.dwFlags = 0x0006;
+            SendInput(2, buf, Marshal.SizeOf(typeof(INPUT)));
+            System.Threading.Thread.Sleep(40);
         }
-        if (buf.Length > 0) SendInput((uint)buf.Length, buf, Marshal.SizeOf(typeof(INPUT)));
         return n;
     }
 
@@ -214,6 +249,52 @@ public class UI3
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    // The signup client stopped exposing a findable 'WINDOWSCLIENT' top-level class on
+    // new builds, so FindWindowByClass returns 0 and every Activate/click silently
+    // no-ops. Resolve by owning process and take the largest visible window.
+    public static IntPtr FindWindowByProcess(string proc)
+    {
+        IntPtr found = IntPtr.Zero;
+        var pids = new System.Collections.Generic.HashSet<uint>();
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName(proc)) pids.Add((uint)p.Id);
+        if (pids.Count == 0) return IntPtr.Zero;
+        long best = 0;
+        EnumWindows(delegate(IntPtr w, IntPtr l) {
+            if (!IsWindowVisible(w)) return true;
+            uint pid;
+            GetWindowThreadProcessId(w, out pid);
+            if (!pids.Contains(pid)) return true;
+            RECT r;
+            if (!GetWindowRect(w, out r)) return true;
+            long area = (long)(r.r - r.l) * (r.b - r.t);
+            if (area > best) { best = area; found = w; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static bool ActivateHandle(IntPtr h)
+    {
+        HideConsoles();
+        SystemParametersInfo(0x2003, 0, IntPtr.Zero, 2);
+        if (h == IntPtr.Zero) return false;
+        if (IsIconic(h)) { ShowWindow(h, 9); System.Threading.Thread.Sleep(900); }
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        uint cur = GetCurrentThreadId();
+        for (int i = 0; i < 12; i++)
+        {
+            SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
+            AttachThreadInput(cur, tid, true);
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            AttachThreadInput(cur, tid, false);
+            System.Threading.Thread.Sleep(250);
+            if (GetForegroundWindow() == h) return true;
+        }
+        return GetForegroundWindow() == h;
     }
 
     public static bool Activate(string cls)

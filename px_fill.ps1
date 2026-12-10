@@ -20,10 +20,18 @@ function Shot([string]$name) {
   } catch { L "shot_fail=$name" }
 }
 
+function Win {
+  # WINDOWSCLIENT stopped resolving on the current client build; fall back to the
+  # largest visible window owned by RobloxPlayerBeta.
+  $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+  if ($h -eq 0) { $h = [UI3]::FindWindowByProcess('RobloxPlayerBeta') }
+  return $h
+}
+
 function Focus {
   [void][UI3]::DpiAware()
   for ($i = 0; $i -lt 8; $i++) {
-    if ([UI3]::Activate('WINDOWSCLIENT')) { Start-Sleep -Milliseconds 500; return $true }
+    if ([UI3]::ActivateHandle([IntPtr](Win))) { Start-Sleep -Milliseconds 500; return $true }
     Start-Sleep -Milliseconds 600
   }
   L 'fg=False'
@@ -36,7 +44,7 @@ function NewClient {
   Remove-Item "$env:LOCALAPPDATA\Roblox\LocalStorage\RobloxCookies.dat" -Force -ErrorAction SilentlyContinue
   Start-Process 'wscript.exe' -ArgumentList 'C:\px-signup\rbx_launch.vbs' -WindowStyle Hidden
   for ($i = 0; $i -lt 45; $i++) {
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     if ($h -ne 0) {
       L "hwnd=$h at $($i*2)s"
       L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -74,15 +82,15 @@ function Verify {
 switch ($Mode) {
 
   'open' {
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     if ($h -eq 0) { L 'no window'; L 'END'; break }
-    [void][UI3]::Activate('WINDOWSCLIENT')
+    L ('focus=' + [UI3]::ActivateHandle([IntPtr]$h))
     Start-Sleep -Milliseconds 500
-    L ('pin=' + [WCTL]::RestoreSize(40,30,1280,860))
+    L ('pin=' + [WCTL]::RestoreSize([IntPtr]$h, 40,30,1280,860))
     Start-Sleep -Milliseconds 1200
     [UI3]::ClickVD(680, 424, 300)
     Start-Sleep -Milliseconds 2500
-    L ('after=' + [WCTL]::RestoreSize(40,30,1280,860))
+    L ('after=' + [WCTL]::RestoreSize([IntPtr]$h, 40,30,1280,860))
     Start-Sleep -Milliseconds 800
     Shot 'open_out.png'
     L 'END'
@@ -158,6 +166,63 @@ switch ($Mode) {
     Start-Sleep -Milliseconds 1200
     L ('key=' + $vk)
     Shot 'k_out.png'
+    L 'END'
+  }
+
+  # Keyboard-only navigation: keys:0D,09,41  (hex VKs, pressed in order).
+  # The current client build is navigable without mouse input, so this is the
+  # path to drive the signup form without relying on pinned geometry.
+  { $Mode -like 'keys:*' } {
+    $list = @((($Mode -split ':', 2)[1]) -split ',' | Where-Object { $_ })
+    $h = Win
+    if ($h -eq 0) { L 'no window'; L 'END'; break }
+    L ('focus=' + [UI3]::ActivateHandle([IntPtr]$h))
+    Start-Sleep -Milliseconds 600
+    $n = 0
+    foreach ($hex in $list) {
+      try { $vk = [Convert]::ToInt32($hex.Trim(), 16) } catch { continue }
+      [UI3]::ScanKey([uint16]$vk, $true, $false)
+      Start-Sleep -Milliseconds 70
+      [UI3]::ScanKey([uint16]$vk, $false, $false)
+      Start-Sleep -Milliseconds 400
+      $n++
+    }
+    L ("keys=$n/" + $list.Count + " [" + ($list -join ',') + "]")
+    Start-Sleep -Milliseconds 1200
+    Shot 'keys_out.png'
+    L 'END'
+  }
+
+  # Virtual-key variants: vkeys:1B / vtxt:hello - same idea but with real VK events,
+  # which is what the engine reads.
+  { $Mode -like 'vkeys:*' } {
+    $list = @((($Mode -split ':', 2)[1]) -split ',' | Where-Object { $_ })
+    $h = Win
+    if ($h -eq 0) { L 'no window'; L 'END'; break }
+    L ('focus=' + [UI3]::ActivateHandle([IntPtr]$h))
+    Start-Sleep -Milliseconds 600
+    foreach ($hex in $list) {
+      try { $vk = [Convert]::ToInt32($hex.Trim(), 16) } catch { continue }
+      [UI3]::VkKey([uint16]$vk, $true)
+      Start-Sleep -Milliseconds 60
+      [UI3]::VkKey([uint16]$vk, $false)
+      Start-Sleep -Milliseconds 400
+    }
+    L ("vkeys [" + ($list -join ',') + "]")
+    Start-Sleep -Milliseconds 1000
+    Shot 'vkeys_out.png'
+    L 'END'
+  }
+
+  { $Mode -like 'vtxt:*' } {
+    $txt = ($Mode -split ':', 2)[1]
+    $h = Win
+    if ($h -eq 0) { L 'no window'; L 'END'; break }
+    L ('focus=' + [UI3]::ActivateHandle([IntPtr]$h))
+    Start-Sleep -Milliseconds 600
+    L ('vtyped=' + [UI3]::VkType($txt))
+    Start-Sleep -Milliseconds 900
+    Shot 'vtxt_out.png'
     L 'END'
   }
 
@@ -461,7 +526,7 @@ switch ($Mode) {
   'prep2' {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 2
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L "hwnd=$h"
     if ($h -ne 0) {
       L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -481,7 +546,7 @@ switch ($Mode) {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 3
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -545,7 +610,7 @@ switch ($Mode) {
   'uia' {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L "hwnd=$h"
     try {
       $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$h)
@@ -607,7 +672,7 @@ switch ($Mode) {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 3
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -656,7 +721,7 @@ switch ($Mode) {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 3
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -699,7 +764,7 @@ switch ($Mode) {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 3
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -739,7 +804,7 @@ switch ($Mode) {
     Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -match 'Terms|Roblox' } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
     Start-Sleep -Seconds 3
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -772,7 +837,7 @@ switch ($Mode) {
     Start-Sleep -Seconds 9
     L ('pad_listen=' + [bool](Get-NetTCPConnection -LocalPort 9999 -State Listen -ErrorAction SilentlyContinue))
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
@@ -810,7 +875,7 @@ switch ($Mode) {
       Start-Sleep -Seconds 10
     }
     if (-not (NewClient)) { L 'END'; break }
-    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    $h = Win
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
     Start-Sleep -Milliseconds 700
     L ([WCTL]::RestoreSize([IntPtr]$h, 40, 30, 1280, 860))
