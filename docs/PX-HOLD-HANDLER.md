@@ -309,3 +309,21 @@ Note for integration hygiene: the driver plants *every* cookie the solver
 returns, including `GuestData`/`RBXSource`/`rbx-ip2` from a foreign browser
 session, over a page that already has its own. Planting only the anti-bot three
 is the cleaner default; not measured either way, because both arms refuse.
+
+## Could another provider solve *our* endpoint? Surveyed live, not from their docs
+
+| provider | PX task | result today |
+|---|---|---|
+| tiam/solvehub | `perimeterx` (generic cookies) | works, cookies land on the wire, refused anyway |
+| halva | `PerimeterXProxyless` / **`PerimeterXHoldProxyless`** | key valid (balance $0.5465), hold call rejects a synthesised blockScript |
+| capsolver | `AntiPerimeterXTask` | `ERROR_TYPE_NOT_SUPPORTED` |
+| funsolver | `AntiPerimeterXTask` | `ERROR_UNKNOWN_TASK_TYPE` |
+
+The hold type is the only one built for the widget we actually see, and it demands the
+block page's *signed* `blockScript` URL - `captcha.px-cdn.net/<appId>/captcha.js?a=&u=
+&v=&m=&b=&h=`. Progression measured: no query -> `INVALID_PARAMS`; `u`+`v` present ->
+`blockScript b/h do not describe an https request`. `b`/`h` are served only **inside a
+PX block page**, and our flow never receives one: the page raises a challenge widget and
+the API returns JSON `MODE_INVALID`. So the hold solver cannot be aimed at our session -
+there is no blockScript to hand it - and a trusted human-quality press already fails in
+that widget. Nothing on the provider side is missing; the door has nothing to solve.
