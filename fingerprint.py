@@ -5,6 +5,7 @@ Each slot gets a deterministic-but-different profile derived from a seed, so
 several windows on the same host look like several different machines.
 """
 import json
+import os
 import random
 
 # the engine on the hosts is WebView2 158.0.4370.61; a UA that says 154-157
@@ -15,10 +16,14 @@ PLATFORMS = ["Win32", "Win32", "Win32", "Win32"]
 # Must match the exit country. These were Brazilian (America/Sao_Paulo etc.) from
 # the Brazil-region build; the pool now exits in the US, and a US residential IP
 # reporting a Brazilian timezone is exactly the inconsistency PX scores on.
+# PROFILE_TZ / PROFILE_LOCALE pin them when the pool exits somewhere else
+# (e.g. PROFILE_TZ=Asia/Dhaka for a BD residential batch).
 TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver",
              "America/Los_Angeles", "America/Phoenix", "America/Detroit",
              "America/Indianapolis"]
 LOCALES = ["en-US", "en-US", "en-US", "en-US"]
+_TZ_PIN = [t.strip() for t in (os.environ.get("PROFILE_TZ") or "").split(",") if t.strip()]
+_LOC_PIN = [t.strip() for t in (os.environ.get("PROFILE_LOCALE") or "").split(",") if t.strip()]
 SCREENS = [(1920, 1080), (1600, 900), (1536, 864), (1440, 900), (1366, 768),
            (2560, 1440), (1680, 1050)]
 CORES = [4, 6, 8, 12, 16]
@@ -29,8 +34,8 @@ def profile(seed):
     r = random.Random(seed)
     chrome = r.choice(CHROMES)
     w, h = r.choice(SCREENS)
-    tz = r.choice(TIMEZONES)
-    loc = r.choice(LOCALES)
+    tz = r.choice(_TZ_PIN or TIMEZONES)
+    loc = r.choice(_LOC_PIN or LOCALES)
     cores = r.choice(CORES)
     mem = r.choice(MEMORY)
     platform = r.choice(PLATFORMS)

@@ -45,6 +45,13 @@ def proxies():
         rows = br or rows
     # POOL_PROVIDER picks one vendor's lines: "vaultproxies" (hosting ASN),
     # "coldproxy" (mostly consumer ISP). Falls back to the full pool if empty.
+    # POOL_MATCH is a raw substring filter, for testing one vendor's batch
+    # (e.g. POOL_MATCH=nettify) without the scheduled refill adding others.
+    raw = (os.environ.get("POOL_MATCH") or "").strip()
+    if raw:
+        sel = [r for r in rows if raw in r]
+        if sel:
+            return sel
     want = (os.environ.get("POOL_PROVIDER") or "").strip().lower()
     if want in ("vaultproxies", "vp"):
         sel = [r for r in rows if "vaultproxies" in r]
@@ -200,7 +207,11 @@ def wait_for_headroom(limit=None):
 def cdp_alive(port):
     import requests
     try:
-        return requests.get(f"http://127.0.0.1:{port}/json/list", timeout=2).status_code == 200
+        # A machine-level proxy (WinINET/registry) makes requests tunnel even a
+        # 127.0.0.1 call through it, which reports a healthy browser as gone.
+        s = requests.Session()
+        s.trust_env = False
+        return s.get(f"http://127.0.0.1:{port}/json/list", timeout=2).status_code == 200
     except Exception:
         return False
 
@@ -443,7 +454,7 @@ def run_attempt(slot, proxy, seed):
         # work behind it) and cost 44 wakeups/s across the fleet. Bounded first
         # probe, geometric growth, 1 s ceiling, hard 30 s give-up.
         delay = 0.05
-        deadline = time.time() + 30
+        deadline = time.time() + int(os.environ.get("CDP_BOOT_DEADLINE", "30"))
         while True:
             if STOP.is_set():
                 raise RuntimeError("stopping")
