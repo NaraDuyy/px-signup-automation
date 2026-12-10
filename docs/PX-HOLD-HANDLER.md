@@ -218,3 +218,22 @@ with the 14 accounts that joined, and the bridge verified to filter
 `accounts*.txt`, `acct*.txt`, `pending.txt`, `join_pass.txt`, `join_fail.txt`,
 anything containing `_|WARNING:` cookies, `.env`, proxy credentials or solver
 keys. The scripts in this branch read those at runtime and never embed them.
+
+## Measured: the signup block is not a solver problem
+
+2026-12-10, two arms through the session-pinned pool (each line carries
+`-sess-<id>-life-600`, so mint and submit leave from the same exit):
+
+| arm | exit | what happened | verdict |
+|---|---|---|---|
+| A | 188.221.249.182 | solvehub mint OK in 15.5s (`_px3`, `_pxvid`, `pxcts`), planted, submit | 403, `CAPTCHA_MODE_INVALID`, `eligibleMethods=[]` |
+| B | 178.93.20.248 | no mint, submit | 403, `CAPTCHA_MODE_INVALID`, `eligibleMethods=[]` |
+
+A paid solve returns a cookie, and the cookie is accepted — but the signup
+refusal is decided per action, above the cookie, with `shouldAnalyze:false` and
+an empty `redemptionToken`. There is no challenge to redeem, so the solve cannot
+convert and cannot clear the in-page hold.
+
+Rule: call a solver only when `eligibleMethods` is non-empty (a real challenge).
+`px_classify.py` returns `spend_ok` for exactly that, and `PX_MINT_GATED=1`
+stops `base_driver` minting while the recent decisions are blocks.
