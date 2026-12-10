@@ -167,6 +167,30 @@ CENTER = r"""
 """
 
 
+def gate_allows_mint():
+    """Cost guard: never pay for a token the server will not accept.
+
+    stealth_driver writes px_decisions.jsonl when it classifies a refusal. PX
+    answers a blocked origin with mode=CAPTCHA_MODE_INVALID and eligibleMethods=[];
+    there is no puzzle, so a purchased solve is 100% waste and the only effect is
+    burning money plus the hold timeout. If none of the recent refusals offered a
+    solvable challenge, skip the mint and let the exit reputation stand alone.
+    """
+    try:
+        p = pathlib.Path("px_decisions.jsonl")
+        if not p.exists():
+            return True
+        rows = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines()[-20:] if l.strip()]
+    except Exception:
+        return True
+    if not rows or any(r.get("solvable") is True for r in rows):
+        return True
+    k = rows[-1].get("kind") or "unknown"
+    print(f"MINT GATED: last {len(rows)} refusals were {k} "
+          f"(no solvable challenge) -> $0 spend, not minting")
+    return False
+
+
 def main():
     print(f"driver {DRIVER_VERSION}", flush=True)
     DIRECT = not PROXY
@@ -182,7 +206,8 @@ def main():
     if os.environ.get("PX_NO_MINT"):
         print("NO-MINT mode: relying on the exit's reputation (residential IP)")
         out = {}
-    if not DIRECT and not out and not os.environ.get("PX_NO_MINT"):
+    if (not DIRECT and not out and not os.environ.get("PX_NO_MINT")
+            and (not os.environ.get("PX_MINT_GATED") or gate_allows_mint())):
         print("minting the _px3 set ...")
         t0 = time.time()
         for _ in range(3):

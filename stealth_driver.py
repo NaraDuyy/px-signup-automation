@@ -1401,9 +1401,32 @@ def main():
                       + (f" | body={_b[:200]}" if _b else "")
                       + (f" | hdrs={_h[:300]}" if _h else ""), flush=True)
                 print(f"  [reqs] {_all[:900]}", flush=True)
+                _kind = ""
+                try:
+                    from px_classify import classify as _pxc
+                    _hd = {}
+                    for _ln in str(_h or "").splitlines():
+                        if ":" in _ln:
+                            _k, _, _v = _ln.partition(":")
+                            _hd[_k.strip().lower()] = _v.strip()
+                    _d = _pxc(_hd, _b, _code)
+                    _kind = _d.get("kind") or ""
+                    print(f"  [px] kind={_kind} solvable={_d.get('solvable')} "
+                          f"action={_d.get('action')} "
+                          f"mode={_d.get('mode') or '-'} "
+                          f"eligible={len(_d.get('eligible') or [])} "
+                          f"spend={_d.get('price_hint')}", flush=True)
+                    try:
+                        with open("px_decisions.jsonl", "a", encoding="utf-8") as _f:
+                            _f.write(json.dumps({"ts": time.time(), "code": _code,
+                                                 **_d}, default=str) + "\n")
+                    except Exception:
+                        pass
+                except Exception as _e:
+                    print(f"  [px] classify failed: {type(_e).__name__}", flush=True)
                 dom_dump("after-403")
                 dom_dump("after-403")
-                return None, "refused_%d" % _code
+                return None, ("block" if _kind == "block" else "refused_%d" % _code)
             # NOTE: only a real status is actionable. Aborting when the signup
             # request has not appeared yet killed attempts that would have
             # succeeded (success fell to 38%), and status-0 aborts measured no

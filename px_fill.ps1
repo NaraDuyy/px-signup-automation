@@ -73,6 +73,21 @@ function Verify {
 
 switch ($Mode) {
 
+  'open' {
+    $h = [UI3]::FindWindowByClass('WINDOWSCLIENT')
+    if ($h -eq 0) { L 'no window'; L 'END'; break }
+    [void][UI3]::Activate('WINDOWSCLIENT')
+    Start-Sleep -Milliseconds 500
+    L ('pin=' + [WCTL]::RestoreSize(40,30,1280,860))
+    Start-Sleep -Milliseconds 1200
+    [UI3]::ClickVD(680, 424, 300)
+    Start-Sleep -Milliseconds 2500
+    L ('after=' + [WCTL]::RestoreSize(40,30,1280,860))
+    Start-Sleep -Milliseconds 800
+    Shot 'open_out.png'
+    L 'END'
+  }
+
   'pulse' {
     if (-not (Focus)) { L 'END'; break }
     [UI3]::ClickVD(680, 424, 250)
