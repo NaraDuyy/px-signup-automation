@@ -1206,6 +1206,18 @@ def main():
         except Exception:
             return None
 
+    def _hlog(msg):
+        """Append hold outcomes to a file that survives slot-log rotation.
+
+        The per-slot driver log is truncated on every attempt, so a hold that
+        failed at 03:12 was already gone by the time anyone looked. This is the
+        only durable record of what the press did."""
+        try:
+            with open("hold_events.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%m-%d %H:%M:%S')} slot={os.environ.get('WV2_PORT','?')} {msg}\n")
+        except Exception:
+            pass
+
     def try_solve_hold():
         """Satisfy the hold prompt instead of failing the attempt.
 
@@ -1214,21 +1226,29 @@ def main():
         fixed hardware (the objective), not attempts/hour."""
         r = _hold_rect()
         if not r:
+            _hlog("rect_missing -> treated as already cleared")
             return True                          # already gone
-        secs = random.uniform(11.0, 14.0)        # PX wants a sustained press
+        secs = random.uniform(6.0, 7.5)          # the join flow cleared PX at ~6s;
+                                                 # over-holding past completion reads
+                                                 # as a machine and returns "try again"
         print(f"  [px] hold on {r['tag']} {r['w']}x{r['h']} at "
               f"({r['x']},{r['y']}) for {secs:.1f}s", flush=True)
+        _hlog(f"detected {r['tag']} {r['w']}x{r['h']} at ({r['x']},{r['y']}) hold={secs:.1f}s")
         try:
             w32.hold_at(int(r["x"]), int(r["y"]), secs)
+            _hlog("press_done")
         except Exception as e:
             print(f"  [px] hold failed {type(e).__name__}", flush=True)
+            _hlog(f"press_failed {type(e).__name__}")
             return False
         for _ in range(10):
             time.sleep(1.0)
             if not hold_challenge():
                 print("  [px] hold accepted -- challenge cleared", flush=True)
+                _hlog("ACCEPTED")
                 return True
         print("  [px] still up after hold", flush=True)
+        _hlog("still_up")
         return False
 
     def install_sig_hook():
@@ -1936,7 +1956,17 @@ def main():
             return 1
         if _ref == "px_hold":
             print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
-                  " -> abandoning attempt (recycle this window)")
+                  " -> pressing it instead of dropping the window", flush=True)
+            _hlog(f"submit_returned_px_hold after {time.time() - _t_click:.0f}s")
+            if try_solve_hold():
+                print("hold cleared; waiting for the signup answer", flush=True)
+                rob, _ref2 = wait_cookie_checked(SUBMIT_WAIT, time.time())
+                if rob:
+                    save_account(rob)
+                    return 0
+                print(f"hold cleared but no cookie (ref={_ref2}) -> recycling")
+                return 1
+            print("hold not cleared -> recycling this window")
             return 1
         if _ref:
             print(f"refusal screen detected: {_ref} at "

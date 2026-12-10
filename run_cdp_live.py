@@ -454,7 +454,7 @@ def run_attempt(slot, proxy, seed):
         # work behind it) and cost 44 wakeups/s across the fleet. Bounded first
         # probe, geometric growth, 1 s ceiling, hard 30 s give-up.
         delay = 0.05
-        deadline = time.time() + int(os.environ.get("CDP_BOOT_DEADLINE", "30"))
+        deadline = time.time() + int(os.environ.get("CDP_BOOT_DEADLINE", "90"))
         while True:
             if STOP.is_set():
                 raise RuntimeError("stopping")
