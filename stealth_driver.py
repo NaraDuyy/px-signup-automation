@@ -685,11 +685,21 @@ def main():
     print(f"signup form rendered under Chrome UA | {last[:100]}")
 
     if not DIRECT:
+        want = list((out.get("cookies") or {}).keys())
         for name, value in (out.get("cookies") or {}).items():
             rpc(ws, "Network.setCookie",
                 {"name": name, "value": value, "domain": ".roblox.com",
                  "path": "/"})
-        print("planted the minted cookie set")
+        try:
+            jar = rpc(ws, "Network.getCookies", {"urls": [URL]}) or {}
+            have = {c.get("name") for c in (jar.get("cookies") or [])}
+            miss = [n for n in want if n not in have]
+            print(f"planted the minted cookie set | verified={len(want)-len(miss)}/{len(want)}"
+                  f" | missing={','.join(miss) or 'none'}")
+            if miss:
+                print("PLANT INCOMPLETE: solver cookies did not reach the browser jar")
+        except Exception as _e:
+            print(f"planted the minted cookie set | verify failed {type(_e).__name__}: {str(_e)[:80]}")
     ev(ws, INTERCEPT)
 
     # --- input layer: OS (default) or CDP stealth
