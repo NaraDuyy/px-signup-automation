@@ -12,7 +12,7 @@
 After both fixes: `focus=True`, `pin=rect=40,30,1320,890`, and the Create Account
 modal opens on a click at (680,424). Verified by screenshot.
 
-## Keyboard does not reach this client
+## Keyboard reaches the client, but only Enter does anything
 Measured with the modal open and the window foregrounded:
 
 | input | method | result |
@@ -22,6 +22,9 @@ Measured with the modal open and the window foregrounded:
 | Escape | ScanKey | modal stays open |
 | Escape | VkKey (real VK, no SCAN) | modal stays open |
 | click | ClickVD (SendInput mouse) | form opens, works |
+| Enter | VkKey 0x0D, modal open | **modal closes** - Enter maps to the modal's Back, not to a field |
+| Down then Enter | VkKey 0x28,0x0D at splash | nothing - no focus ring to move |
+| click field, then Enter | click (682,340) + VkKey 0x0D | modal closes; field never entered edit mode |
 
 Mouse injection lands; keyboard injection does not, on either channel. The client is
 not "keyboard mode" for automation - it filters injected keystrokes (real hardware
