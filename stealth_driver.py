@@ -1206,6 +1206,34 @@ def main():
         except Exception:
             return None
 
+    def _hold_probe():
+        """Describe what is actually on screen when a hold is detected.
+
+        _hold_rect looks for #px-captcha, but the detector that reports "hold"
+        can match a widget rendered elsewhere, and then the rect is missing and
+        no press ever happens. This records the real DOM so the target is chosen
+        from evidence instead of a guess."""
+        try:
+            r = ev(ws, """(() => {
+              const out = [];
+              const push = (el, why) => { try {
+                const b = el.getBoundingClientRect();
+                out.push({t: el.tagName, why: why, id: String(el.id||'').slice(0,30),
+                          cls: String(el.className||'').slice(0,30),
+                          x: Math.round(b.left), y: Math.round(b.top),
+                          w: Math.round(b.width), h: Math.round(b.height),
+                          src: String(el.src||'').slice(0,70)});
+              } catch(e) {} };
+              document.querySelectorAll('iframe').forEach(f => push(f,'iframe'));
+              document.querySelectorAll('[id*=px],[id*=captcha],[class*=px],[class*=captcha]')
+                      .forEach(e => push(e,'named'));
+              return JSON.stringify({c: out.slice(0,14),
+                txt: (document.body.innerText||'').replace(/\\s+/g,' ').slice(0,160)});
+            })()""")
+            return json.loads(r) if r else None
+        except Exception:
+            return None
+
     def _hlog(msg):
         """Append hold outcomes to a file that survives slot-log rotation.
 
@@ -1226,8 +1254,19 @@ def main():
         fixed hardware (the objective), not attempts/hour."""
         r = _hold_rect()
         if not r:
-            _hlog("rect_missing -> treated as already cleared")
-            return True                          # already gone
+            pr = _hold_probe()
+            _hlog("rect_missing probe=" + (json.dumps(pr)[:700] if pr else "none"))
+            cand = None
+            for c in (pr or {}).get("c", []):
+                if c.get("why") == "iframe" and c.get("w", 0) > 200 and c.get("h", 0) > 100:
+                    cand = c
+                    break
+            if not cand:
+                _hlog("no fallback candidate -> treated as already cleared")
+                return True                      # nothing on screen to press
+            r = {"x": cand["x"] + cand["w"] // 2, "y": cand["y"] + cand["h"] // 2,
+                 "w": cand["w"], "h": cand["h"], "tag": cand["t"]}
+            _hlog(f"fallback iframe {r['w']}x{r['h']} at ({r['x']},{r['y']})")
         secs = random.uniform(6.0, 7.5)          # the join flow cleared PX at ~6s;
                                                  # over-holding past completion reads
                                                  # as a machine and returns "try again"
