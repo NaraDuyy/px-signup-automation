@@ -247,3 +247,47 @@ different rotation -> `input tap 640 426` (Create) lands on nothing, which is th
 source last used (verified: a copy of idx3 booted straight to the logged-in Home feed). Every
 signup attempt on a clone must first run `pm clear com.roblox.client`, otherwise the driver is
 operating on an existing session, not the signup wizard.
+
+---
+
+## Correction (2026-12-12, after GUI-path test): creation method is NOT the discriminator
+
+A fresh instance created by `ldconsole add` (idx32, no copy, no overrides, Roblox installed fresh)
+still renders **portrait 720x1280**. So "create instances in the LDPlayer GUI" does not fix it —
+the GUI writes the same 240-dpi image.
+
+Measured matrix (all with the same client 2.749.1427, versionCode 24086):
+
+| idx | how created | ro.sf.lcd_density | model | app space | rotation | screenshot |
+|---|---|---|---|---|---|---|
+| 2 | old | **320** | SM-G973F | **1280x720** | 1 | **landscape** |
+| 3 | old | **320** | ASUS_Z01QD | **1280x720** | 1 | **landscape** |
+| 12 | fleet copy | 240 | SM-S901N | 720x1280 | 0 | portrait |
+| 13 | fleet copy | 240 | SM-G975N | 720x1280 | 0 | portrait |
+| 20 | fleet copy | 240 | SM-S901N | 720x1280 | 3 | portrait |
+| 32 | fresh `add` | 240 | ASUS_Z01QD | 720x1280 | 3 | portrait |
+
+`ro.sf.lcd_density` is the only variable that tracks the rendering orientation, and it is baked into
+the **system image** (`/system/build.prop`), which is read-only on these production builds.
+
+Ruled out as the cause (each tested live):
+- `ldconsole modify --model ASUS_Z01QD --manufacturer asus` — config rewritten, guest still SM-S901N
+  (per-instance props are applied at first boot only).
+- `wm density 320` — the display override reports 320 dpi, the app still renders portrait.
+- `setprop persist.sys.lcd_density 320` + reboot — property persists, `ro.sf` stays 240.
+- `settings put system accelerometer_rotation 0` + `user_rotation 0` — display rotation stays 3
+  (the app's own orientation request wins; `user_rotation` is ignored).
+- Client version differences — identical on every instance.
+- `adb root` — "adbd cannot run as root in production builds"; `/system` read-only, no su.
+- `VBoxManage controlvm setvideomodehint` — LDPlayer's VBoxSVC refuses COM instantiation
+  (`CO_E_SERVER_EXEC_FAILURE`), and there is no `VirtualBox.xml` (custom machine registry).
+- Config-file keys (`basicSettings.width/height`, `advancedSettings.resolution`) — absent on the
+  working pair, and writing/clearing them does not change `ro.sf` or the render orientation.
+
+What remains for landscape: transplant the 320-dpi system image (idx2's 11 GB or idx3's 9 GB
+`data.vmdk`) into each tab, or edit `/system/build.prop` inside a `data.vmdk` (needs ext4 mount on
+Linux). Byte-copying idx2's folder produced a VM that boots and takes DHCP but never starts adbd.
+
+Everything else at the Android layer is drivable, so the alternative is a portrait tap map:
+Create `360 932`, Birthday wheels at x=183/396/561 y≈870 (fast flings move the year ~3/fling,
+`input swipe 561 950 561 700 100`), Confirm Birthday `360 1075`.
