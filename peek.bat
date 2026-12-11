@@ -1,0 +1,2 @@
+@echo off
+"C:\Program Files\Python313\python.exe" C:\px-signup\proxy_peek.py

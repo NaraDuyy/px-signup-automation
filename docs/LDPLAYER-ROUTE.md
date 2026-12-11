@@ -194,3 +194,56 @@ Artifacts on `hoang10` (`C:\px-signup\`): `ld_signup.log`, `batch.log`, `batch_o
    start clicking challenge widgets; the route depends on the invisible pass.
 6. The installer package must be `com.android.vending`; a `com.android.coreservice` install means the
    modded client is back and everything downstream is invalid.
+
+---
+
+## Geometry contract for new instances (verified 2026-12-12)
+
+The tap map in `ld_signup.ps1` is written for the two emulators that produced the 30+ accounts
+(`idx2`/`idx3`). Measurements taken directly from those instances and from freshly created clones:
+
+| | proven pair (idx2/idx3) | any new instance |
+|---|---|---|
+| `ro.sf.lcd_density` | **320** | 240 |
+| panel (display init) | **720x1280** | 1280x720 |
+| `dumpsys window displays` | base 720x1280 @320dpi, `cur=1280x720` | base 720x1280 @320dpi, `cur=720x1280` |
+| `ro.product.model` | SM-G973F / ASUS_Z01QD | SM-G973N (or similar phone) |
+| `wm size` / `wm density` | 720x1280 / 320 | 720x1280 / 320 (override) — numbers match |
+| screencap of Roblox landing | **1280x720 (landscape)** | **720x1280 (portrait)** |
+
+So `fleet.ps1` already sets the same *numbers* (`wm size 720x1280`, `wm density 320`), but the app
+still renders **portrait** on new instances because LDPlayer gives them a 1280x720 (landscape)
+panel while the two proven emulators have a 720x1280 (portrait) panel. Same reported resolution,
+different rotation -> `input tap 640 426` (Create) lands on nothing, which is the real cause of the
+20-tab `STUCK` failures, not slow UI.
+
+### What does NOT reproduce the proven panel (all tested)
+
+- `ldconsole modify --index N --resolution 720,1280,320` — writes `advancedSettings.resolution`
+  into `vms\config\leidianN.config`, but the guest still boots with `init=1280x720 240dpi`.
+- `wm size 720x1280` + `wm density 320` — sets an override; content stays portrait.
+- `wm size reset` + `wm density 320` (native panel 1280x720) — still portrait.
+- `settings put system user_rotation 0..3` with `accelerometer_rotation 0/1` — `SurfaceOrientation`
+  never changes; `dumpsys` `cur=` untouched.
+- `wm user-rotation lock` — "Unknown command" on this Android image.
+- `service call window 18 i32 n` — Permission Denial (no root).
+- `ldconsole action --key call.rotate|rotate|call.rotateScreen` — prints help, no effect.
+- `ldconsole copy --from 2|3` — new instance is 1280x720@240 panel (copy is lossy for display).
+- Copying the whole `vms\leidian2` folder + rewriting Machine/data.vmdk UUIDs — the VM boots
+  (Ld9BoxHeadless listening on 5617, DHCP 172.16.1.69) but adbd never comes up, so it is unusable.
+
+### Portrait tap map (measured on a new instance, 720x1280)
+
+- landing **Create Account**: `tap 360 932`
+- Birthday picker opens as a 3-wheel dialog: month x=183, day x=396, year x=561, row y≈870;
+  **Confirm Birthday**: `tap 360 1075`
+- wheels ignore slow `input swipe` (300–1200 ms). A **fast fling** works:
+  `input swipe 561 950 561 700 100` moves the year ≈3 years per fling.
+- Tapping a visible row (e.g. `tap 561 960`) also selects it.
+
+### Second finding: clones inherit the source's logged-in session
+
+`ldconsole copy` copies `/data`, so a clone boots **already signed in** as whatever account the
+source last used (verified: a copy of idx3 booted straight to the logged-in Home feed). Every
+signup attempt on a clone must first run `pm clear com.roblox.client`, otherwise the driver is
+operating on an existing session, not the signup wizard.

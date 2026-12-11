@@ -1,0 +1,9 @@
+$ErrorActionPreference = 'SilentlyContinue'
+$lines = Get-Content 'C:\px-signup\proxy_vault.txt' | Where-Object { $_.Trim() -ne '' }
+$l = $lines[0].Trim()
+$hp = ($l -split '@')[-1]
+"hostport=$hp"
+"tcp_test=" + (Test-NetConnection -ComputerName ($hp -split ':')[0] -Port ($hp -split ':')[1] -InformationLevel Quiet -WarningAction SilentlyContinue)
+"http_scheme=" + (& curl.exe -s -o NUL -w "%{http_code}" -x $l --max-time 25 'https://www.roblox.com/')
+"socks_scheme=" + (& curl.exe -s -o NUL -w "%{http_code}" -x ("socks5h://" + ($l -replace '^https?://','')) --max-time 25 'https://www.roblox.com/')
+"ip_via_http=" + (& curl.exe -s -x $l --max-time 25 'https://api.ipify.org')

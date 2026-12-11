@@ -13,6 +13,7 @@ if ARGS.up:
     UP_HOST, UP_PORT = _h, int(_p or 10808)
 LISTEN_PORT = ARGS.port
 LOG = os.path.join(BASE, "relay_%d.log" % LISTEN_PORT)
+open(LOG, "a", encoding="utf-8").write("### start up=%s:%d listen=%d sess=%s\n" % (UP_HOST, UP_PORT, LISTEN_PORT, ARGS.session))
 
 def load_lines():
     p = os.path.join(BASE, "nettify.txt")

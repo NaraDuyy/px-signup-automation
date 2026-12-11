@@ -1,4 +1,4 @@
-param([string]$U, [string]$P, [string]$Sess = '1', [string]$Adb = '127.0.0.1:5559', [int]$ProxyPort = 18080, [switch]$Rotate, [string]$Up = '')
+﻿param([string]$U, [string]$P, [string]$Sess = '1', [string]$Adb = '127.0.0.1:5559', [int]$ProxyPort = 18080, [switch]$Rotate, [string]$Up = '')
 $ErrorActionPreference = 'SilentlyContinue'
 $a = 'C:\LDPlayer\LDPlayer9\adb.exe'
 $d = $Adb
@@ -25,17 +25,20 @@ function PressUntil($x, $y, $dur, $tag, $max) {
 
 L "=== start sess=$Sess port=$ProxyPort adb=$Adb ==="
 if ($Rotate) {
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match ('relay_aw\.py.*--port\s+' + $ProxyPort + '(\s|$)') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Start-Sleep -Seconds 3
+    for ($rk = 0; $rk -lt 8; $rk++) {
+        Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match ('relay_aw\.py.*--port\s+' + $ProxyPort + '(\s|$)') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        $listen = (Get-NetTCPConnection -LocalPort $ProxyPort -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count
+        if (-not $listen) { break }
+    }
 }
 $listen = (Get-NetTCPConnection -LocalPort $ProxyPort -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count
-if (-not $listen) {
+if ((-not $listen) -or $Rotate) {
     $tag = '' + $Sess + (Get-Random -Minimum 100000 -Maximum 999999)
-    $upArg = ''
-    if ($Up -ne '') { $upArg = ' --up ' + $Up }
-    $cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" --port ' + $ProxyPort + ' --line 1 --session ' + $tag + $upArg + ' >> C:\px-signup\relay_' + $ProxyPort + '.out 2>&1"'
-    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = 'C:\px-signup' } | Out-Null
-    Start-Sleep -Seconds 4
+    $ar = @('C:\px-signup\relay_aw.py', '--port', "$ProxyPort", '--line', '1', '--session', $tag)
+    if ($Up -ne '') { $ar += @('--up', $Up) }
+    Start-Process -FilePath 'C:\Program Files\Python313\python.exe' -ArgumentList $ar -RedirectStandardOutput "C:\px-signup\relay_$ProxyPort.out" -RedirectStandardError "C:\px-signup\relay_${ProxyPort}_err.out" -PassThru -WindowStyle Hidden | Out-Null
+    Start-Sleep -Seconds 5
 }
 $ip = ''
 for ($i = 0; $i -lt 3 -and -not $ip; $i++) {
@@ -61,7 +64,7 @@ L "landing_ready=$ready"
 Start-Sleep -Seconds 6
 
 L "tap create"
-(& $a -s $d shell input tap 640 426) | Out-Null
+if (-not (PressUntil 640 426 200 "create" 6)) { L "STUCK_CREATE"; exit 4 }
 Start-Sleep -Seconds 6
 L "terms continue"
 if (-not (PressUntil 640 400 900 "terms" 5)) { L "STUCK_TERMS"; exit 4 }

@@ -1,11 +1,11 @@
 import sqlite3, sys, os
 
 user = sys.argv[1]
-db = r"C:\px-signup\awdata\Default\Cookies"
+db = sys.argv[2] if len(sys.argv) > 2 else r"C:\px-signup\awdata\Default\Cookies"
 if not os.path.exists(db):
     print("NO_DB")
     sys.exit(2)
-con = sqlite3.connect(db)
+con = sqlite3.connect("file:%s?mode=ro" % db, uri=True)
 row = con.execute(
     "select value from cookies where name='.ROBLOSECURITY' and host_key='.roblox.com'"
 ).fetchone()

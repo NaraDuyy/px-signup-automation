@@ -1,9 +1,11 @@
 param([string]$Mode = 'fill')
 
 $ErrorActionPreference = 'Continue'
+Add-Content -Path 'C:\px-signup\px_trace.txt' -Value ((Get-Date -Format 'HH:mm:ss') + " start mode=$Mode") -Encoding UTF8
 Add-Type -Path 'C:\px-signup\ui3.dll'
 Add-Type -Path 'C:\px-signup\wheel.dll'
 Add-Type -Path 'C:\px-signup\wctl.dll'
+Add-Content -Path 'C:\px-signup\px_trace.txt' -Value ((Get-Date -Format 'HH:mm:ss') + " types loaded") -Encoding UTF8
 
 $Log = 'C:\px-signup\pxcycle.log'
 function L([string]$m) { ("{0} [{1}] {2}" -f (Get-Date -Format 'HH:mm:ss'), $Mode, $m) | Add-Content -Path $Log -Encoding UTF8 }
@@ -110,14 +112,17 @@ switch ($Mode) {
 
   { $Mode -like 'v:*' } {
     $txt = ($Mode -split ':', 2)[1]
+    L ('v_start=' + $txt)
     if (-not (Focus)) { L 'END'; break }
-    & cmd.exe /c "echo $txt| clip"
-    Start-Sleep -Milliseconds 500
+    L 'v_focused'
+    Set-Clipboard -Value $txt
+    L 'v_clipboard_set'
+    Start-Sleep -Milliseconds 400
     [UI3]::KeyCtrl(0x41)
     Start-Sleep -Milliseconds 250
     [UI3]::KeyCtrl(0x56)
     Start-Sleep -Milliseconds 900
-    L ('pasted=' + $txt + ' focus=' + [UI3]::Focus([IntPtr][UI3]::FindWindowByClass('WINDOWSCLIENT')))
+    L ('past=' + $txt)
     Shot 'v_out.png'
     L 'END'
   }
