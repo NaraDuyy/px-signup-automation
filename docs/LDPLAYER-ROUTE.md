@@ -291,3 +291,38 @@ Linux). Byte-copying idx2's folder produced a VM that boots and takes DHCP but n
 Everything else at the Android layer is drivable, so the alternative is a portrait tap map:
 Create `360 932`, Birthday wheels at x=183/396/561 y≈870 (fast flings move the year ~3/fling,
 `input swipe 561 950 561 700 100`), Confirm Birthday `360 1075`.
+
+---
+
+## Portrait tap map (verified 2026-12-12, emulator at 720x1280)
+
+Confirmed screen-by-screen with screenshots on idx30 (127.0.0.1:5615) and idx32 (5619).
+All coordinates are portrait pixel space; screencap is 720x1280.
+
+| step | action | coords |
+|---|---|---|
+| landing | Create Account (button spans x 90-630, y 995-1053) | tap `360 1024` |
+| DOB sheet | opens automatically after Create | - |
+| year wheel | one 220 px upward fling at 100 ms = exactly 1 year back | `swipe 563 1000 563 780 100`, repeat |
+| month wheel | flinging clears month/day -> re-pick January | tap `185 984` |
+| day wheel | re-pick day 1 | tap `396 984` |
+| DOB sheet | Confirm Birthday (disabled until month+day are set) | tap `360 1136` |
+| form step 1 | Username field | tap `360 393` |
+| form step 1 | Continue | tap `360 657` |
+| sign-in fallback | Next (username prefilled), after a failed signup | tap `360 488` |
+
+Notes:
+- A 400 px fling at 120 ms is a **no-op**; slow 84 px drags at 500 ms also move exactly 1 year. Use the 220 px / 100 ms fling.
+- DOB 2020 is the wheel default; 15 flings reaches 2005. Any year <= 2008 gives the adult flow.
+- An under-18 DOB switches the form to the "Continue" (no password) variant, so keep the year adult.
+- Flinging leaves month/day empty (`----`) and Confirm disabled. Re-pick them by tapping the visible rows at y=984.
+- After Continue the client does a POST; a rejected POST lands on the **Sign in** screen with the username
+  prefilled ("Something went wrong. Please try again later." on Next), which is the same failure shape as the
+  landscape terms-bounce.
+- PX press-and-hold: `input swipe 360 227 366 234 9000` (micro-move hold) produces "Please try again";
+  the X at `43 69` dismisses back to the filled form and the next Continue re-serves the same challenge
+  (same Reference ID). The challenge is per-device: idx32 was challenged on two different exits while
+  idx30 passed the same step on a third exit, so a cold/flagged device is not rescued by a fresh exit alone.
+
+Relay reliability: `relay_aw.py` was observed exiting silently after an upstream `CONNECT-FAIL 504`, which
+stalls the flow mid-step. The driver must re-check the relay before Continue and before the final submit.
