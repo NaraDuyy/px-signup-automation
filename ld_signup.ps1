@@ -1,21 +1,43 @@
-param([string]$U, [string]$P, [int]$Sess = 1)
+param([string]$U, [string]$P, [string]$Sess = '1', [string]$Adb = '127.0.0.1:5559', [int]$ProxyPort = 18080, [switch]$Rotate)
 $ErrorActionPreference = 'SilentlyContinue'
 $a = 'C:\LDPlayer\LDPlayer9\adb.exe'
-$d = '127.0.0.1:5559'
+$d = $Adb
 $log = 'C:\px-signup\ld_signup.log'
 New-Item -ItemType Directory -Force -Path 'C:\px-signup\shots' | Out-Null
 function L($m) { $t = (Get-Date).ToString('HH:mm:ss'); Add-Content $log ("$t $U $m"); Write-Output "  $t $m" }
+function ShotSize($tag) {
+    (& $a -s $d shell screencap -p "/sdcard/$tag.png") | Out-Null
+    (& $a -s $d pull "/sdcard/$tag.png" ("C:\px-signup\shots\" + $tag + ".png")) 2>&1 | Out-Null
+    $p = "C:\px-signup\shots\$tag.png"
+    if (Test-Path $p) { return (Get-Item $p).Length } else { return 0 }
+}
+function PressUntil($x, $y, $dur, $tag, $max) {
+    $before = ShotSize ($tag + "_b")
+    for ($i = 1; $i -le $max; $i++) {
+        (& $a -s $d shell input swipe $x $y $x $y $dur) | Out-Null
+        Start-Sleep -Seconds 4
+        $after = ShotSize ($tag + "_a")
+        if ($after -ne $before -and $after -gt 0) { L "press_ok $tag try=$i"; return $true }
+    }
+    L "press_stuck $tag"
+    return $false
+}
 
-L "=== start session=$Sess ==="
-Set-Content 'C:\px-signup\relay_select.txt' $Sess -Encoding ASCII
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match 'relay_aw' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Start-Sleep -Seconds 2
-$cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" >> C:\px-signup\relay.out 2>&1"'
-Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = 'C:\px-signup' } | Out-Null
-Start-Sleep -Seconds 4
+L "=== start sess=$Sess port=$ProxyPort adb=$Adb ==="
+if ($Rotate) {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match ('relay_aw\.py.*--port\s+' + $ProxyPort + '(\s|$)') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 3
+}
+$listen = (Get-NetTCPConnection -LocalPort $ProxyPort -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count
+if (-not $listen) {
+    $tag = '' + $Sess + (Get-Random -Minimum 100000 -Maximum 999999)
+    $cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" --port ' + $ProxyPort + ' --line 1 --session ' + $tag + ' >> C:\px-signup\relay_' + $ProxyPort + '.out 2>&1"'
+    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = 'C:\px-signup' } | Out-Null
+    Start-Sleep -Seconds 4
+}
 $ip = ''
 for ($i = 0; $i -lt 3 -and -not $ip; $i++) {
-    $ip = (& curl.exe -s --max-time 15 -x http://127.0.0.1:18080 https://api.ipify.org 2>$null) -join ''
+    $ip = (& curl.exe -s --max-time 15 -x http://127.0.0.1:$ProxyPort https://api.ipify.org 2>$null) -join ''
     if (-not $ip) { Start-Sleep -Seconds 3 }
 }
 L "exit=$ip"
@@ -24,7 +46,7 @@ if (-not $ip) { L "RELAY_DEAD"; exit 2 }
 (& $a connect $d) | Out-Null
 $c = (& $a -s $d shell pm clear com.roblox.client) -join ''
 L "pm_clear=$c"
-(& $a -s $d shell settings put global http_proxy '172.168.1.228:18080') | Out-Null
+(& $a -s $d shell settings put global http_proxy ('172.168.1.228:' + $ProxyPort)) | Out-Null
 
 (& $a -s $d shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1) | Out-Null
 $ready = $false
@@ -40,15 +62,14 @@ L "tap create"
 (& $a -s $d shell input tap 640 426) | Out-Null
 Start-Sleep -Seconds 6
 L "terms continue"
-(& $a -s $d shell input swipe 640 400 640 400 900) | Out-Null
-Start-Sleep -Seconds 8
+if (-not (PressUntil 640 400 900 "terms" 5)) { L "STUCK_TERMS"; exit 4 }
+Start-Sleep -Seconds 3
 L "wheel"
-(& $a -s $d shell input swipe 370 300 370 240 700) | Out-Null; Start-Sleep -Milliseconds 400
+for ($m = 1; $m -le 2; $m++) { (& $a -s $d shell input swipe 370 340 370 200 400) | Out-Null; Start-Sleep -Milliseconds 1200 }
 (& $a -s $d shell input swipe 950 300 950 240 700) | Out-Null; Start-Sleep -Milliseconds 400
 for ($i = 1; $i -le 12; $i++) { (& $a -s $d shell input swipe 950 400 950 620 700) | Out-Null; Start-Sleep -Milliseconds 350 }
 Start-Sleep -Seconds 2
-(& $a -s $d shell input swipe 640 510 640 510 900) | Out-Null
-Start-Sleep -Seconds 5
+if (-not (PressUntil 640 510 900 "confirm" 5)) { L "STUCK_PICKER"; exit 4 }
 L "username $U"
 (& $a -s $d shell input swipe 640 524 640 524 800) | Out-Null
 Start-Sleep -Seconds 3
@@ -61,7 +82,7 @@ Start-Sleep -Seconds 2
 (& $a -s $d shell screencap -p /sdcard/st1.png) | Out-Null
 (& $a -s $d pull /sdcard/st1.png ("C:\px-signup\shots\" + $U + "_1.png")) | Out-Null
 L "tap continue"
-(& $a -s $d shell input swipe 640 400 640 400 900) | Out-Null
+PressUntil 640 400 900 "cont" 5 | Out-Null
 
 $ok = $false
 for ($i = 0; $i -lt 30; $i++) {
