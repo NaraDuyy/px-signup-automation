@@ -39,14 +39,19 @@ Start-Sleep -Seconds 6
 L "tap create"
 (& $a -s $d shell input tap 640 426) | Out-Null
 Start-Sleep -Seconds 6
+L "terms continue"
+(& $a -s $d shell input swipe 640 400 640 400 900) | Out-Null
+Start-Sleep -Seconds 8
 L "wheel"
-for ($i = 1; $i -le 10; $i++) { (& $a -s $d shell input swipe 960 150 960 550 400) | Out-Null; Start-Sleep -Milliseconds 650 }
+(& $a -s $d shell input swipe 370 300 370 240 700) | Out-Null; Start-Sleep -Milliseconds 400
+(& $a -s $d shell input swipe 950 300 950 240 700) | Out-Null; Start-Sleep -Milliseconds 400
+for ($i = 1; $i -le 12; $i++) { (& $a -s $d shell input swipe 950 400 950 620 700) | Out-Null; Start-Sleep -Milliseconds 350 }
 Start-Sleep -Seconds 2
-(& $a -s $d shell input tap 640 509) | Out-Null
+(& $a -s $d shell input swipe 640 510 640 510 900) | Out-Null
 Start-Sleep -Seconds 5
 L "username $U"
-(& $a -s $d shell input tap 640 524) | Out-Null
-Start-Sleep -Seconds 2
+(& $a -s $d shell input swipe 640 524 640 524 800) | Out-Null
+Start-Sleep -Seconds 3
 (& $a -s $d shell input text $U) | Out-Null
 Start-Sleep -Seconds 1
 (& $a -s $d shell input keyevent 4) | Out-Null
@@ -56,7 +61,7 @@ Start-Sleep -Seconds 2
 (& $a -s $d shell screencap -p /sdcard/st1.png) | Out-Null
 (& $a -s $d pull /sdcard/st1.png ("C:\px-signup\shots\" + $U + "_1.png")) | Out-Null
 L "tap continue"
-(& $a -s $d shell input tap 640 401) | Out-Null
+(& $a -s $d shell input swipe 640 400 640 400 900) | Out-Null
 
 $ok = $false
 for ($i = 0; $i -lt 30; $i++) {
@@ -74,13 +79,13 @@ if (-not $ok) {
 
 Start-Sleep -Seconds 4
 L "password step"
-(& $a -s $d shell input tap 640 371) | Out-Null
+(& $a -s $d shell input swipe 640 371 640 371 800) | Out-Null
 Start-Sleep -Seconds 2
 (& $a -s $d shell input text $P) | Out-Null
 Start-Sleep -Seconds 1
 (& $a -s $d shell input keyevent 4) | Out-Null
 Start-Sleep -Seconds 3
-(& $a -s $d shell input tap 640 584) | Out-Null
+(& $a -s $d shell input swipe 640 584 640 584 900) | Out-Null
 Start-Sleep -Seconds 12
 (& $a -s $d shell screencap -p /sdcard/st3.png) | Out-Null
 (& $a -s $d pull /sdcard/st3.png ("C:\px-signup\shots\" + $U + "_home.png")) | Out-Null
