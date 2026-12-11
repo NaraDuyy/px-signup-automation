@@ -1,4 +1,4 @@
-param([string]$U, [string]$P, [string]$Sess = '1', [string]$Adb = '127.0.0.1:5559', [int]$ProxyPort = 18080, [switch]$Rotate)
+param([string]$U, [string]$P, [string]$Sess = '1', [string]$Adb = '127.0.0.1:5559', [int]$ProxyPort = 18080, [switch]$Rotate, [string]$Up = '')
 $ErrorActionPreference = 'SilentlyContinue'
 $a = 'C:\LDPlayer\LDPlayer9\adb.exe'
 $d = $Adb
@@ -31,7 +31,9 @@ if ($Rotate) {
 $listen = (Get-NetTCPConnection -LocalPort $ProxyPort -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count
 if (-not $listen) {
     $tag = '' + $Sess + (Get-Random -Minimum 100000 -Maximum 999999)
-    $cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" --port ' + $ProxyPort + ' --line 1 --session ' + $tag + ' >> C:\px-signup\relay_' + $ProxyPort + '.out 2>&1"'
+    $upArg = ''
+    if ($Up -ne '') { $upArg = ' --up ' + $Up }
+    $cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" --port ' + $ProxyPort + ' --line 1 --session ' + $tag + $upArg + ' >> C:\px-signup\relay_' + $ProxyPort + '.out 2>&1"'
     Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = 'C:\px-signup' } | Out-Null
     Start-Sleep -Seconds 4
 }
@@ -111,10 +113,17 @@ Start-Sleep -Seconds 12
 (& $a -s $d shell screencap -p /sdcard/st3.png) | Out-Null
 (& $a -s $d pull /sdcard/st3.png ("C:\px-signup\shots\" + $U + "_home.png")) | Out-Null
 
-Remove-Item 'C:\px-signup\awdata' -Recurse -Force
-(& $a -s $d pull /data/data/com.roblox.client/app_webview 'C:\px-signup\awdata' 2>&1) | Out-Null
-$h = (& 'C:\Program Files\Python313\python.exe' 'C:\px-signup\ld_harvest.py' $U 2>&1) -join ' '
-L "harvest=$h"
+(& $a -s $d shell am force-stop com.roblox.client) | Out-Null
+Start-Sleep -Seconds 2
+$h = ''
+for ($hi = 1; $hi -le 4; $hi++) {
+    Remove-Item 'C:\px-signup\awdata' -Recurse -Force -ErrorAction SilentlyContinue
+    (& $a -s $d pull /data/data/com.roblox.client/app_webview 'C:\px-signup\awdata' 2>&1) | Out-Null
+    $h = (& 'C:\Program Files\Python313\python.exe' 'C:\px-signup\ld_harvest.py' $U 2>&1) -join ' '
+    if ($h -match 'cookie_ok') { break }
+    Start-Sleep -Seconds 10
+}
+L "harvest=$h tries=$hi"
 
 $v = (& curl.exe -s --max-time 20 ("https://users.roblox.com/v1/users/search?keyword=" + $U + "&limit=10") 2>$null) -join ''
 if ($v -match ('"name":"' + $U + '"')) { L "VERIFIED_IN_API" } else { L "API_MISS: " + $v.Substring(0, [Math]::Min(120, $v.Length)) }

@@ -6,7 +6,11 @@ AP = argparse.ArgumentParser()
 AP.add_argument("--port", type=int, default=18080)
 AP.add_argument("--line", type=int, default=0)
 AP.add_argument("--session", default="")
+AP.add_argument("--up", default="")
 ARGS = AP.parse_args()
+if ARGS.up:
+    _h, _, _p = ARGS.up.partition(":")
+    UP_HOST, UP_PORT = _h, int(_p or 10808)
 LISTEN_PORT = ARGS.port
 LOG = os.path.join(BASE, "relay_%d.log" % LISTEN_PORT)
 
