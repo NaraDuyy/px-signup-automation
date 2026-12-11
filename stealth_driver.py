@@ -1994,18 +1994,11 @@ def main():
                   f"+{time.time() - _t_click:.0f}s -> recycling window")
             return 1
         if _ref == "px_hold":
+            # Skip, do not fight it: a window that reaches the hold is cheaper to
+            # drop than to solve, and the previous producing config never pressed.
             print(f"px hold challenge up at +{time.time() - _t_click:.0f}s"
-                  " -> pressing it instead of dropping the window", flush=True)
-            _hlog(f"submit_returned_px_hold after {time.time() - _t_click:.0f}s")
-            if try_solve_hold():
-                print("hold cleared; waiting for the signup answer", flush=True)
-                rob, _ref2 = wait_cookie_checked(SUBMIT_WAIT, time.time())
-                if rob:
-                    save_account(rob)
-                    return 0
-                print(f"hold cleared but no cookie (ref={_ref2}) -> recycling")
-                return 1
-            print("hold not cleared -> recycling this window")
+                  " -> skipping this window", flush=True)
+            _hlog(f"submit_returned_px_hold after {time.time() - _t_click:.0f}s -> skipped")
             return 1
         if _ref:
             print(f"refusal screen detected: {_ref} at "
