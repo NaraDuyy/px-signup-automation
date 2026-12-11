@@ -1,0 +1,196 @@
+# LDPlayer Route — Working Account Creation (verified 2026-12-11)
+
+Status: **WORKING**. Accounts are created inside the official Roblox Android client running in
+LDPlayer 9 on `hoang10`, with all app traffic leaving through a residential Aruba exit via a local
+credential-injecting relay. No press-and-hold challenge is solved — the hybrid challenge page passes
+by itself and the app reports `INIT_STATE_DONE_OK`.
+
+First verified account: **awz6810952** — user id `12166130260`
+(`users.roblox.com/v1/users/search?keyword=awz6810952`). App ended on the logged-in home screen.
+
+## Results — 2026-12-11 (11 accounts, all live)
+
+Ten accounts created by `run_batch.ps1`, each verified twice: at creation time via
+`users.roblox.com/v1/users/search`, and afterwards by replaying its harvested `.ROBLOSECURITY`
+against `users.roblox.com/v1/users/authenticated` (HTTP 200, id matches).
+
+| # | username | user id | cookie |
+|---|---|---|---|
+| 1 | awz6810952 | 12166130260 | not retained (app data was cleared before harvesting was wired up) |
+| 2 | ldz2826697 | 12166203662 | yes |
+| 3 | ldz8964127 | 12166210704 | yes |
+| 4 | ldz7049236 | 12166216770 | yes |
+| 5 | ldz2107458 | 12166220992 | yes |
+| 6 | ldz3851096 | 12166233901 | yes |
+| 7 | ldz9815046 | 12166256584 | yes |
+| 8 | ldz9145036 | 12166250926 | yes |
+| 9 | ldz4138270 | 12166262395 | yes |
+| 10 | ldz2987614 | 12166267567 | yes |
+| 11 | ldz8752106 | 12166279964 | yes |
+
+Pace: ~2 min/account, sequential on one emulator, 10/10 success, no challenge solved manually.
+
+---
+
+## 1. What actually broke before (root causes, not theories)
+
+| Symptom | Real cause | Fix |
+|---|---|---|
+| App showed "Roblox Upgrade — your version is out of date", form unreachable | The installed package was **not** the real client: `versionName=𝓣𝓦𝓸 𝓛𝓲𝓮𝓷`, installer `com.android.coreservice` (LDPlayer's Chinese app store plants a modded client). Our real APK was refused with `INSTALL_FAILED_VERSION_DOWNGRADE` because the mod's versionCode is higher. | `pm disable-user com.android.coreservice`, `pm uninstall com.roblox.client`, then install the real APK with `pm install -i com.android.vending` |
+| `net::ERR_PROXY_CONNECTION_FAILED` in the challenge WebView | The relay was started from an **SSH session** and died when that session closed; the device kept pointing at a dead proxy. WebView *does* use the Android global proxy. | Start the relay **detached via WMI** (`Invoke-CimMethod Win32_Process Create`), never as a child of the SSH session |
+| `502 Bad Gateway` in the relay log | nettify session TTL is `time-10` (10 minutes); expired sessions are rejected by the upstream. | Rotate the session (rewrite `relay_select.txt`, restart relay) **before every attempt** |
+| Everything rendered tiny / screenshots squished | A stale `wm size` override of **320×180** on top of the 720×1280 panel | `adb shell wm size reset` (720×1280, density 320) |
+| Foreground stolen / black screens | `amirz.rootless.nexuslauncher` crashes on this image and paints over the app | `pm disable-user --user 0 amirz.rootless.nexuslauncher` (also `com.heo.heoswap`) |
+| `adb reverse` silent no-op | LDPlayer's adb is **1.0.31** — it has no `reverse` verb | Address the relay by host LAN IP, never `127.0.0.1` inside the guest |
+
+Consequence: every prior "Android hits the same 403" conclusion was measured on a **modded client**
+with a dead proxy. Those results are void.
+
+---
+
+## 2. Prerequisites (one-time)
+
+```powershell
+# device
+adb connect 127.0.0.1:5559
+adb root
+adb shell wm size reset
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 0
+adb shell pm disable-user --user 0 amirz.rootless.nexuslauncher
+adb shell pm disable-user --user 0 com.heo.heoswap
+adb shell pm disable-user --user 0 com.android.coreservice
+
+# real client (APK md5 cf9ca8d29bf6ea9ec930cb494833a8ea, 242,401,381 bytes)
+adb push C:\px-signup\roblox_full.apk /data/local/tmp/r.apk
+adb shell pm uninstall com.roblox.client
+adb shell pm install -i com.android.vending /data/local/tmp/r.apk
+adb shell dumpsys package com.roblox.client | findstr versionName   # must be 2.749.1427
+```
+
+Relay (must survive the SSH session → WMI):
+
+```powershell
+$cmd = 'cmd.exe /c ""C:\Program Files\Python313\python.exe" "C:\px-signup\relay_aw.py" >> C:\px-signup\relay.out 2>&1"'
+Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$cmd;CurrentDirectory='C:\px-signup'}
+
+# verify before touching the device
+curl.exe -s -x http://127.0.0.1:18080 https://api.ipify.org
+```
+
+Device proxy points at the host LAN IP, not loopback (the emulator NAT blocks guest→gateway):
+
+```powershell
+adb shell settings put global http_proxy '172.168.1.228:18080'
+```
+
+---
+
+## 3. The signup flow (landscape 1280×720, density 320)
+
+Everything is driven by `adb shell input` at fixed coordinates plus `logcat` markers — no vision
+needed at runtime, screenshots are only for evidence.
+
+| Step | Action | Coordinate / marker |
+|---|---|---|
+| 0 | `pm clear com.roblox.client` (fresh state, logs out previous account) | returns `Success` |
+| 1 | launch `com.roblox.client` | wait for `onAppReady` in logcat (~17 s cold) |
+| 2 | tap **Create Account** (landing) | `640,426` |
+| 3 | birthday wheel → adult year | 10 × `input swipe 960 150 960 550 400` (≈2020→2002) |
+| 4 | tap **Confirm Birthday** | `640,509` |
+| 5 | tap username field, type, dismiss keyboard | `640,524`, `input text <user>`, `keyevent 4` |
+| 6 | swipe dialog up | `input swipe 640 620 640 260 450` |
+| 7 | tap **Continue** | `640,401` |
+| 8 | **wait for the challenge to pass by itself** | logcat `onDidSignUpEventFromLua: initState = INIT_STATE_DONE_OK` (15–60 s) |
+| 9 | screen becomes "Hi `<user>` — choose how to secure your account" | — |
+| 10 | tap password field, type password, dismiss keyboard | `640,371` |
+| 11 | tap **Add password** (moves to `640,584` once text is present) | `640,584` |
+| 12 | app lands on the logged-in home screen | — |
+
+Hybrid challenge page (loaded through the proxy, no interaction):
+`https://www.roblox.com/challenge/cdn/hybrid?...app-type=android&generic-challenge-type=captchav2`
+
+Relay proof from a successful run:
+
+```
+CONNECT-OK auth.roblox.com:443
+CONNECT-OK accountinformation.roblox.com:443
+CONNECT-OK ecsv2.roblox.com:443
+```
+
+---
+
+## 4. Cookie extraction
+
+`.ROBLOSECURITY` is stored **in plaintext** by the WebView cookie store (no decryption needed).
+
+```powershell
+adb root
+adb pull /data/data/com.roblox.client/app_webview C:\px-signup\awdata
+```
+
+Read `awdata\Default\Cookies` (SQLite) — table `cookies`, `host_key='.roblox.com'`,
+`name='.ROBLOSECURITY'`, `value` holds the token (`encrypted_value` is empty). `ld_harvest.py`
+appends `username|ROBLOSECURITY` to `C:\px-signup\ld_cookies.txt` — the cookie is never printed to
+the console, only its length.
+
+Also present in the same DB: `_px3`, `_pxhd`, `_pxvid`, `pxcts`, `RBXEventTrackerV2`, `GuestData`.
+
+---
+
+## 5. Verification (never trust the UI)
+
+```powershell
+curl.exe -s "https://users.roblox.com/v1/users/search?keyword=<user>&limit=10"
+# {"data":[{"id":12166130260,"name":"awz6810952",...}]}
+```
+
+Ungated and free; used after every attempt. `auth.roblox.com/v1/usernames/validate?context=Signup`
+also works for pre-checking a name.
+
+Caveats measured on this endpoint:
+- `limit` must be one of `10, 25, 50, 100` — anything else returns an error, which looks like the
+  account is missing when it isn't.
+- Rate limit is **1 request / 60 s per IP** (`x-ratelimit-limit: 1, 1;w=60`). A tight loop of
+  lookups burns the quota and returns `{"errors":[{"code":0,"message":""}]}`.
+
+Stronger check — replay the harvested cookie:
+
+```powershell
+curl.exe -s -H "Cookie: .ROBLOSECURITY=<token>" https://users.roblox.com/v1/users/authenticated
+# {"id":12166203662,"name":"ldz2826697","displayName":"ldz2826697"}
+```
+
+HTTP 200 with the matching id proves the cookie is live and belongs to that account. All 10 batch
+accounts passed this.
+
+
+---
+
+## 6. Automation
+
+- `ld_signup.ps1 -U <user> -P <pass> -Sess <1..10>` — one account: rotate relay session, `pm clear`,
+  drive the flow, wait for `DONE_OK`, set password, harvest cookie, verify in API, append to
+  `C:\px-signup\ld_accounts.txt`.
+- `run_batch.ps1 -Count N -StartSess S` — loops the above, 5 s apart, failures appended to
+  `C:\px-signup\ld_failed.txt`.
+- Launch the batch **detached** (WMI), stdout to `batch_out.log`, never the same file the script
+  writes (Add-Content and the redirect deadlock).
+- Timing: ~2 minutes per account end to end.
+
+Artifacts on `hoang10` (`C:\px-signup\`): `ld_signup.log`, `batch.log`, `batch_out.log`,
+`ld_accounts.txt` (user:pass), `ld_cookies.txt` (user|cookie), `shots\<user>_*.png`.
+
+---
+
+## 7. Rules that keep it working
+
+1. **Never** run the relay as a child of an SSH session — WMI-detach it and re-check
+   `curl -x http://127.0.0.1:18080` before every attempt.
+2. Rotate the nettify session per attempt (`time-10`), 10 sessions in the pool.
+3. `pm clear` between accounts — otherwise the app stays logged in as the previous user.
+4. Keep the device at 720×1280 / density 320 / landscape; all coordinates above assume it.
+5. If `DONE_OK` does not appear within ~2 min, treat the attempt as failed and move on — do not
+   start clicking challenge widgets; the route depends on the invisible pass.
+6. The installer package must be `com.android.vending`; a `com.android.coreservice` install means the
+   modded client is back and everything downstream is invalid.
