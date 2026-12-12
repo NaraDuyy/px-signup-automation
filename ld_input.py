@@ -105,14 +105,16 @@ def list_windows():
 
 
 def find(idx):
-    """Pick the emulator window whose title carries the instance index."""
+    """Pick the emulator window whose title ends with -<idx> (LDPlayer-<idx>)."""
     rows = [r for r in list_windows()
             if any(k in r["title"].lower() for k in ("ldplayer", "leidian", "dnplayer"))]
-    def score(r):
-        t = r["title"]
-        return (1 if str(idx) in t else 0, r["size"][1] * r["size"][0])
-    rows.sort(key=score, reverse=True)
-    return rows[0] if rows else None
+    exact = [r for r in rows if r["title"].strip().endswith("-" + str(idx))]
+    if exact:
+        exact.sort(key=lambda r: r["size"][0] * r["size"][1], reverse=True)
+        return exact[0]
+    loose = [r for r in rows if str(idx) in r["title"]]
+    loose.sort(key=lambda r: r["size"][0] * r["size"][1], reverse=True)
+    return loose[0] if loose else None
 
 
 def map_pt(win, gx, gy):
