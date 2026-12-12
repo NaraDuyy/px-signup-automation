@@ -73,7 +73,7 @@ L "appspace=${aw}x${ah}"
 if ($aw -gt $ah) { L "LANDSCAPE_ADB_USE_OTHER_DRIVER"; exit 5 }
 
 L "tap create"
-if (-not (PressUntil 360 1024 200 "create" 6)) { L "STUCK_CREATE"; exit 4 }
+if (-not (PressUntil 360 934 200 "create" 6)) { L "STUCK_CREATE"; exit 4 }
 Start-Sleep -Seconds 6
 
 # birthday modal: 220px fling at 100ms moves the year wheel exactly one year
@@ -85,16 +85,16 @@ for ($i = 1; $i -le $drops; $i++) {
 }
 Start-Sleep -Seconds 2
 # flinging unselects month/day -> re-pick January and day 1 from the visible rows
-(& $a -s $d shell input tap 185 984) | Out-Null
+(& $a -s $d shell input tap 192 940) | Out-Null
 Start-Sleep -Milliseconds 1200
-(& $a -s $d shell input tap 396 984) | Out-Null
+(& $a -s $d shell input tap 392 940) | Out-Null
 Start-Sleep -Milliseconds 1500
 L "confirm birthday"
-if (-not (PressUntil 360 1136 200 "dobok" 4)) { L "STUCK_PICKER"; exit 4 }
+if (-not (PressUntil 360 1073 200 "dobok" 4)) { L "STUCK_PICKER"; exit 4 }
 Start-Sleep -Seconds 3
 
 L "username $U"
-(& $a -s $d shell input tap 360 393) | Out-Null
+(& $a -s $d shell input tap 360 523) | Out-Null
 Start-Sleep -Seconds 2
 (& $a -s $d shell input text $U) | Out-Null
 Start-Sleep -Seconds 1
@@ -104,7 +104,7 @@ Start-Sleep -Seconds 2
 (& $a -s $d pull /sdcard/st1.png ("C:\px-signup\shots\" + $U + "_1.png")) | Out-Null
 
 L "continue step1"
-(& $a -s $d shell input tap 360 657) | Out-Null
+(& $a -s $d shell input tap 360 877) | Out-Null
 $px = $false
 for ($ci = 1; $ci -le 4; $ci++) {
     Start-Sleep -Seconds 14
@@ -112,12 +112,24 @@ for ($ci = 1; $ci -le 4; $ci++) {
     L "after_continue=$sz try=$ci"
     if ($sz -ge 45000) { break }
     if ($ci -eq 1) { $px = $true }
-    (& $a -s $d shell input tap 43 69) | Out-Null
+    (& $a -s $d shell input tap 51 91) | Out-Null
     Start-Sleep -Seconds 4
-    (& $a -s $d shell input tap 360 657) | Out-Null
+    (& $a -s $d shell input tap 360 877) | Out-Null
 }
 if ($px) { L "PX_CHALLENGE_SEEN" }
 if ($sz -lt 45000) { L "PX_HOLD_BLOCKED"; exit 6 }
+
+# post-submit: if a password step is shown, set the password and finish
+L "password step"
+(& $a -s $d shell input tap 360 470) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input text $P) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input keyevent 4) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input tap 360 603) | Out-Null
+$pwshot = ShotSize "pw1"
+L "pw_after=$pwshot"
 
 if ($MapOnly) {
     for ($mi = 1; $mi -le 6; $mi++) {

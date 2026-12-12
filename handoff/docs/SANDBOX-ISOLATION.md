@@ -15,8 +15,9 @@ Consequence: if you need outbound SSH to somewhere new, you cannot. Say so in
 
 ## 2. Operator machine: inbound blocked from the sandbox
 
-On the operator machine (`100.90.163.120`) inbound TCP is blocked from
-`100.78.45.10` for every service that was listening on all interfaces:
+On the operator machine (`100.90.163.120`) inbound TCP is blocked from the whole
+tailnet range `100.64.0.0/10` -- not just hoang9 -- so a node the agent joins later
+is covered by the same rules. Blocked services:
 
 ```
 135 139 445 902 912 3389 5040 5357 5800 5900 5905 7680 8766 8791
@@ -25,7 +26,7 @@ On the operator machine (`100.90.163.120`) inbound TCP is blocked from
 
 That covers RPC/SMB (`135,139,445`), RDP (`3389`), **VNC (`5900,5905`)**,
 VMware authd (`902`), WinRM (`5985/5986`), printer/UPnP and the NVIDIA GameStream
-ports. 27 rules, named `hermes-block-hoang9-<port>`.
+ports. 25 per-port rules, named `hermes-block-tailnet-<port>`.
 
 Verified from inside the sandbox — all `False`:
 `3389, 445, 135, 5900, 5905, 902, 8791, 5985`.
@@ -83,6 +84,6 @@ connection.
 ```powershell
 # operator machine: remove every rule this handoff added
 netsh advfirewall firewall show rule name=all dir=in |
-  Select-String 'hermes-block-hoang9' |
+  Select-String 'hermes-block-tailnet' |
   ForEach-Object { $n = ($_ -split ':\s+')[1]; netsh advfirewall firewall delete rule name="$n" }
 ```
