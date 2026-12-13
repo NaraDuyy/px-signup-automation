@@ -1,0 +1,90 @@
+param([string]$U, [string]$P, [int]$Sess = 1, [int]$Idx = 2, [int]$Port = 18080)
+$ErrorActionPreference = 'SilentlyContinue'
+$a = 'C:\LDPlayer\LDPlayer9\adb.exe'
+$d = '127.0.0.1:' + (5555 + 2 * $Idx)
+$log = 'C:\px-signup\ld_signup_' + $Idx + '.log'
+New-Item -ItemType Directory -Force -Path 'C:\px-signup\shots' | Out-Null
+function L($m) { $t = (Get-Date).ToString('HH:mm:ss'); Add-Content $log ("$t $U $m"); Write-Output "  $t $m" }
+
+L "=== start idx=$Idx session=$Sess port=$Port ==="
+$ip = ''
+for ($i = 0; $i -lt 3 -and -not $ip; $i++) {
+    $ip = (& curl.exe -s --max-time 15 -x http://127.0.0.1:$Port https://api.ipify.org 2>$null) -join ''
+    if (-not $ip) { Start-Sleep -Seconds 3 }
+}
+L "exit=$ip"
+if (-not $ip) { L "RELAY_DEAD"; exit 2 }
+
+(& $a connect $d) | Out-Null
+$c = (& $a -s $d shell pm clear com.roblox.client) -join ''
+L "pm_clear=$c"
+(& $a -s $d shell settings put global http_proxy ("172.168.1.228:" + $Port)) | Out-Null
+
+(& $a -s $d shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1) | Out-Null
+$ready = $false
+for ($i = 0; $i -lt 26; $i++) {
+    Start-Sleep -Seconds 5
+    $r = (& $a -s $d logcat -d -t 150 | Select-String 'onAppReady' | Select-Object -Last 1)
+    if ($r) { $ready = $true; break }
+}
+L "landing_ready=$ready"
+Start-Sleep -Seconds 6
+
+L "tap create"
+(& $a -s $d shell input tap 640 426) | Out-Null
+Start-Sleep -Seconds 6
+L "wheel"
+for ($i = 1; $i -le 10; $i++) { (& $a -s $d shell input swipe 960 150 960 550 400) | Out-Null; Start-Sleep -Milliseconds 650 }
+Start-Sleep -Seconds 2
+(& $a -s $d shell input tap 640 509) | Out-Null
+Start-Sleep -Seconds 5
+L "username $U"
+(& $a -s $d shell input tap 640 524) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input text $U) | Out-Null
+Start-Sleep -Seconds 1
+(& $a -s $d shell input keyevent 4) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input swipe 640 620 640 260 450) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell screencap -p /sdcard/st1.png) | Out-Null
+(& $a -s $d pull /sdcard/st1.png ("C:\px-signup\shots\" + $U + "_1.png")) | Out-Null
+L "tap continue"
+(& $a -s $d shell input tap 640 401) | Out-Null
+
+$ok = $false
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 4
+    $r = (& $a -s $d logcat -d -t 250 | Select-String 'INIT_STATE_DONE_OK' | Select-Object -Last 1)
+    if ($r) { $ok = $true; break }
+}
+L "signup_ok=$ok"
+if (-not $ok) {
+    (& $a -s $d shell screencap -p /sdcard/st2.png) | Out-Null
+    (& $a -s $d pull /sdcard/st2.png ("C:\px-signup\shots\" + $U + "_FAIL.png")) | Out-Null
+    L "attempt_failed"
+    exit 3
+}
+
+Start-Sleep -Seconds 4
+L "password step"
+(& $a -s $d shell input tap 640 371) | Out-Null
+Start-Sleep -Seconds 2
+(& $a -s $d shell input text $P) | Out-Null
+Start-Sleep -Seconds 1
+(& $a -s $d shell input keyevent 4) | Out-Null
+Start-Sleep -Seconds 3
+(& $a -s $d shell input tap 640 584) | Out-Null
+Start-Sleep -Seconds 12
+(& $a -s $d shell screencap -p /sdcard/st3.png) | Out-Null
+(& $a -s $d pull /sdcard/st3.png ("C:\px-signup\shots\" + $U + "_home.png")) | Out-Null
+
+Remove-Item 'C:\px-signup\awdata' -Recurse -Force
+(& $a -s $d pull /data/data/com.roblox.client/app_webview 'C:\px-signup\awdata' 2>&1) | Out-Null
+$h = (& 'C:\Program Files\Python313\python.exe' 'C:\px-signup\ld_harvest.py' $U 2>&1) -join ' '
+L "harvest=$h"
+
+$v = (& curl.exe -s --max-time 20 ("https://users.roblox.com/v1/users/search?keyword=" + $U + "&limit=10") 2>$null) -join ''
+if ($v -match ('"name":"' + $U + '"')) { L "VERIFIED_IN_API" } else { L "API_MISS: " + $v.Substring(0, [Math]::Min(120, $v.Length)) }
+Add-Content 'C:\px-signup\ld_accounts.txt' ($U + ':' + $P)
+L "=== done ==="
