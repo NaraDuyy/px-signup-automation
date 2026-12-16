@@ -7,7 +7,7 @@ Logs  : C:\\px-signup\\autojoin_results.jsonl ; shots in C:\\px-signup\\autojoin
 Run   : python autojoin.py            (process all unprocessed, exit)
         python autojoin.py --watch    (poll the file, process new lines forever)
 """
-import json, os, re, sqlite3, shutil, subprocess, sys, time, zlib, struct
+import json, os, re, socket, sqlite3, shutil, subprocess, sys, time, zlib, struct
 import urllib.request, urllib.error
 
 BASE = r"C:\px-signup"
@@ -33,7 +33,8 @@ os.makedirs(OUT, exist_ok=True)
 VPN = os.path.join(BASE, "vpn")
 POOL = os.path.join(VPN, "pool")
 ROTATE_EVERY = int(os.environ.get("AJ_ROTATE_EVERY", "3") or 0)  # 0 = rotation off
-SERIALS = ["127.0.0.1:5555", "127.0.0.1:5557", "127.0.0.1:5561"]
+SERIALS = ["127.0.0.1:5555", "127.0.0.1:5557", "127.0.0.1:5559", "127.0.0.1:5561", "127.0.0.1:5563",
+           "127.0.0.1:5565", "127.0.0.1:5567", "127.0.0.1:5569", "127.0.0.1:5571", "127.0.0.1:5573"]
 _HIP: "str | None" = None
 
 
@@ -85,6 +86,15 @@ def pool_entries():
     return out
 
 
+def tcp_ok(ip, port, timeout=4):
+    try:
+        s = socket.create_connection((ip, int(port)), timeout=timeout)
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
 def rotate_vpn(reason=""):
     """Swap this emulator's OpenVPN profile to the next pool server; True once a new distinct exit IP is up."""
     entries = pool_entries()
@@ -93,8 +103,12 @@ def rotate_vpn(reason=""):
     idx = int(load_rot().get("idx", 0))
     hi = host_ip()
     for _ in range(12):
-        fn, host, ip = entries[idx % len(entries)][:3]
+        e = entries[idx % len(entries)]
+        fn, host, ip = e[:3]
+        port = e[3] if len(e) > 3 else 0
         idx += 1
+        if port and not tcp_ok(ip, port):
+            continue  # dead candidate: skip without touching the device (VPNGate churns hourly)
         try:
             adb("shell", "am", "force-stop", "de.blinkt.openvpn")
             time.sleep(2)
@@ -122,12 +136,12 @@ def rotate_vpn(reason=""):
             tap(80, 305); time.sleep(3)
             tap(940, 610)
             new_ip = ""
-            for _j in range(12):
-                time.sleep(3)
+            for _j in range(8):
+                time.sleep(2.5)
                 new_ip = dev_ip()
                 if new_ip and new_ip != hi:
                     break
-            others = [x for x in (dev_ip(s) for s in SERIALS if s != SERIAL) if x]
+            others = [x for x in (dev_ip(s) for s in SERIALS if s != SERIAL) if x] if (new_ip and new_ip != hi) else []
             if new_ip and new_ip != hi and new_ip not in others:
                 rs = load_rot()
                 rs.update({"idx": idx, "host": host, "ip": new_ip, "ts": time.strftime("%H:%M:%S"), "reason": reason})
@@ -137,6 +151,9 @@ def rotate_vpn(reason=""):
                 return True
         except Exception as e:
             print("rotate err", e, flush=True)
+    rs = load_rot()
+    rs["idx"] = idx
+    save_rot(rs)
     return False
 
 

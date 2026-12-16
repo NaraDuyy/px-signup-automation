@@ -21,7 +21,7 @@ Both are "solved" — in-world is the only verdict.
         ▼
  capcha_pull.py           (desktop, tick 60 s)  →  capcha_outbox.txt ──scp──►  new_cookies.txt (hoang10)
         ▼
- 3 × autojoin.py --watch   one per emulator   AJ_SERIAL = 127.0.0.1:5555 | 5557 | 5561
+ 10 × autojoin.py --watch   one per emulator   AJ_SERIAL = 127.0.0.1:5555 … 5573 (odd ports, 5555 + 2·idx)
         │  cookie → Roblox API check → agreements via API → Cookies DB injection → launch
         │  → deep link → logcat detect → (hold) → final: joined_world / auth_fail / gate_fail / no_play_dialog
         ▼
@@ -46,8 +46,8 @@ locked=20 cand=20 need=0 new=0 outbox=224 | {'joined_world': 68, 'auth_fail': 11
 | `auto_mark_solved.py` | desktop | every 5 min: marks new `joined_world` records as fixes on the dashboard |
 | `pool_refill.py` | hoang10 | every 30 min: tops up the VPN Gate pool from the live list (never a one-time download) |
 | `claim_clean.py` | hoang10 | removes orphan `*.claim` files whose account is not in the state |
-| `spawn_watchers.ps1`, `restart_workers.ps1` | hoang10 | kill + respawn the three `autojoin.py --watch` workers |
-| `run_autojoin.bat`, `run_autojoin_w1.bat`, `run_autojoin_w2.bat` | hoang10 | 5555 / 5557 / 5561 launchers (logs `autojoin.log`, `autojoin_w1.log`, `autojoin_w2.log`) |
+| `spawn_watchers10.ps1`, `spawn_watchers.ps1`, `restart_workers.ps1` | hoang10 | kill + respawn the 10 `autojoin.py --watch` workers |
+| `run_autojoin.bat`, `run_autojoin_w1.bat` … `run_autojoin_w9.bat` | hoang10 | per-port launchers: 5555(w0) 5557(w1) 5561(w2) 5559(w3) 5563(w4) 5565(w5) 5567(w6) 5569(w7) 5571(w8) 5573(w9); logs `autojoin.log`, `autojoin_wN.log` |
 | `deploy_rot2.ps1` | hoang10 | expands `vpnpool*.zip` → `vpn\pool`, installs manifest, resets rot idx |
 | `reg_pool_task.ps1`, `reg_mark_task.ps1` | host / desktop | register the two scheduled tasks (`vpn-pool-refill`, `autojoin-auto-mark`) |
 | `rot_logic_test.py` | hoang10 | unit test of `maybe_rotate()` on a fake serial (`127.0.0.1:5599`), stubs `rotate_vpn` |
@@ -225,7 +225,7 @@ Each account: `{ts, name, final, tries, w, ip, vpn, auth, uid, agr, login, first
 | `no_play_dialog` | joined but the saved-game "Play" dialog didn't show ≤ 180 s | up to `MAX_TRIES = 3` |
 | `login_fail` | `appStorage.json` username ≠ account name after the slow-login wait (~117 s) — typically a dead/slow VPN exit | up to `MAX_TRIES = 3`; streak 2 rotates VPN |
 
-The state dict is shared by 3 parallel workers via `claims/` + lock file; `save_rec` writes atomically
+The state dict is shared by 10 parallel workers via `claims/` + lock file; `save_rec` writes atomically
 (tmp + replace). `python autojoin.py --watch` loops forever: read creds → newest-first
 (`reversed(read_creds())` so a freshly locked account is picked up before the backlog) → claim →
 process → save.
@@ -238,13 +238,13 @@ On hoang10 (ssh `ADMIN@100.115.116.16`):
 
 ```powershell
 # adb server (port 5038) must be started detached, then connect the emulators
-C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5555
-C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5557
-C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5561
+# 10 instances: leidian0..leidian9 → 127.0.0.1:5555, 5557, 5559, 5561, 5563, 5565, 5567, 5569, 5571, 5573
+foreach ($p in 5555,5557,5559,5561,5563,5565,5567,5569,5571,5573) { & C:\px-signup\platform-tools\adb.exe -P 5038 connect ('127.0.0.1:' + $p) }
 
-# start / restart the three autojoin workers
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\restart_workers.ps1
-Get-Content C:\px-signup\autojoin.log -Tail 5
+# start / restart all 10 autojoin workers (detached — run through schtasks so it survives the ssh session)
+schtasks /create /tn startw10 /tr "powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\spawn_watchers10.ps1" /sc once /st 00:00 /it /f
+schtasks /run /tn startw10
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\check_workers.ps1   # expect count=10
 ```
 
 On the desktop:
@@ -264,6 +264,23 @@ Checks:
 **After a host reboot:** adb connect → `settings get global http_proxy` must be `:0` → open the
 OpenVPN app and tap the profile on each device (VPN does not auto-reconnect) → in-device ipify
 distinct and ≠ host → `restart_workers.ps1`.
+
+### Scaling to 10 emulators (done 2026-12-17)
+
+- `ldconsole copy --name leidian<N> --from 3` clones a configured instance (Roblox + OpenVPN + their
+  data come along; fresh android_id/IMEI/MAC are generated per clone). Ports: index i → 5555 + 2·i.
+- A clone inherits the source's VPN profile → it boots on the **same exit IP** as the source.
+  Rotate every new device to its own server before starting its worker (`rot_one.py 127.0.0.1:<port>`).
+- The pristine `leidian2` had never granted OpenVPN's file permission → the "Allow … photos/media/files"
+  dialog blocked the import taps; one `input tap 824 500` fixes it.
+- `SERIALS` in `autojoin.py` must list all 10 serials — it is the collision guard for rotation.
+- Seed `vpn\rot_<port>.json` with disjoint `{"idx": N}` so parallel rotations walk different parts of
+  the pool. The first pool entries can be stale (VPNGate `AUTH_FAILED`); `rotate_vpn()` now TCP-checks
+  each candidate (skips dead servers in ~4 s) and persists `idx` even when a rotation fails.
+- Launch the emulators (and the workers) through a scheduled task (`schtasks /create … /it` + `/run`):
+  `ldconsole launch` called from an ssh session fails silently, and ssh-launched workers die when that
+  ssh session closes.
+- Verify: `check_workers.ps1` → `count=10`; `devip10.ps1` → 10 distinct IPs, none = host.
 
 ## Do not
 
