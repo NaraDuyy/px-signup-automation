@@ -146,13 +146,13 @@ def maybe_rotate(rec):
     rs = load_rot()
     if rec.get("final") == "joined_world":
         rs["joined_since"] = int(rs.get("joined_since", 0)) + 1
-    rs["gate_streak"] = int(rs.get("gate_streak", 0)) + 1 if rec.get("final") == "gate_fail" else 0
+    rs["gate_streak"] = int(rs.get("gate_streak", 0)) + 1 if rec.get("final") in ("gate_fail", "login_fail") else 0
     save_rot(rs)
     reason = ""
     if int(rs.get("joined_since", 0)) >= ROTATE_EVERY:
         reason = "joined>=%d" % ROTATE_EVERY
     elif rs.get("gate_streak", 0) >= 2:
-        reason = "gate_fail x2"
+        reason = "gate/login_fail x2"
     if not reason:
         return
     print("rotate:", reason, flush=True)

@@ -42,7 +42,7 @@ locked=20 cand=20 need=0 new=0 outbox=224 | {'joined_world': 68, 'auth_fail': 11
 | File | Host | Role |
 |---|---|---|
 | `capcha_pull.py` | desktop | 60 s tick: locked accounts → creds batch → outbox → scp `new_cookies.txt`; pulls state back |
-| `autojoin.py` | hoang10 | per-emulator worker: cookie inject, launch, deep link, logcat, hold, state, VPN rotation |
+| `autojoin.py` | hoang10 | per-emulator worker: cookie inject, launch, deep link, logcat, hold, state, VPN rotation; survives `new_cookies.txt` read races and per-account exceptions (never dies) |
 | `auto_mark_solved.py` | desktop | every 5 min: marks new `joined_world` records as fixes on the dashboard |
 | `pool_refill.py` | hoang10 | every 30 min: tops up the VPN Gate pool from the live list (never a one-time download) |
 | `claim_clean.py` | hoang10 | removes orphan `*.claim` files whose account is not in the state |
@@ -52,6 +52,7 @@ locked=20 cand=20 need=0 new=0 outbox=224 | {'joined_world': 68, 'auth_fail': 11
 | `reg_pool_task.ps1`, `reg_mark_task.ps1` | host / desktop | register the two scheduled tasks (`vpn-pool-refill`, `autojoin-auto-mark`) |
 | `rot_logic_test.py` | hoang10 | unit test of `maybe_rotate()` on a fake serial (`127.0.0.1:5599`), stubs `rotate_vpn` |
 | `vpn_rot_test.py` | hoang10 | live single rotation on one emulator |
+| `rot_one.py <serial>` | hoang10 | manual rotation of one emulator: `py rot_one.py 127.0.0.1:5557` |
 
 On hoang10 everything lives in `C:\px-signup\`:
 `autojoin.py`, `new_cookies.txt`, `autojoin_state.json`, `autojoin_results.jsonl`, `claims/`,
@@ -133,7 +134,7 @@ dialog-recovery fallbacks).
 | launch the app | launcher icon | `adb shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1` |
 | open Adopt Me | browse the UI | deep link intent `am start -a android.intent.action.VIEW -d roblox://experiences/start?placeId=920587237 -p com.roblox.client` |
 | login | typing user/pass | inject `.ROBLOSECURITY` into `/data/data/com.roblox.client/app_webview/Default/Cookies` (copied from template `rbx_Cookies_orig`), push as root, `chown 10028:10028`, `chmod 600` |
-| verify who is logged in | read the screen | `su 0 cat files/appData/LocalStorage/appStorage.json` → compare `"Username"` to the account name; mismatch → `login_fail` |
+| verify who is logged in | read the screen | `su 0 cat files/appData/LocalStorage/appStorage.json` → compare `"Username"` to the account name (polled up to ~117 s: a slow VPN exit makes the app finish signing in late); mismatch → `login_fail` |
 | "Updated Agreements" dialog | tap I Agree | `accept_agreements()` API call before launch; `agree_dialog()` + tap (576,602) only as fallback |
 | did the join start? | OCR a screenshot | `adb shell logcat -d -t 400` → `JOIN_RE = /Joining game\|Entered play\|Connection accepted/`, `CHAL_RE = /challeng\|status:40[0-9]\|Join Error/i` |
 | did we land in-world? | pixel-hunt the Play button | screenshot **booleans only**: `play_dialog_visible()` = green mean over (560–640, 580–625); `consent_visible` = white-ratio bands; `disconnected_dialog` = white band + dark header; `webview_closable` = light header; `challenge_ready` = dark button band (b 60–200, b > g) |
@@ -177,7 +178,8 @@ host's own IP is never allowed as a device IP.
 
 - `AJ_ROTATE_EVERY` (default **3**): after 3 `joined_world` on an emulator → `maybe_rotate()` →
   `rotate_vpn(reason)`.
-- Health trigger: **2 consecutive `gate_fail`** → rotate too (bad egress).
+- Health trigger: **2 consecutive `gate_fail` or `login_fail`** → rotate too (bad egress; a dead VPN shows
+  as the app never finishing sign-in, i.e. repeated `login_fail`).
 - `rotate_vpn()` steps: `am force-stop de.blinkt.openvpn` → poll `adb get-state == device` (adb
   detaches during the switch, ≤ 30 s) → **wipe the profile store** (`su 0 cp vpnlist_empty.xml
   /data/data/de.blinkt.openvpn/shared_prefs/VPNList.xml`, `chown u0_a26:u0_a26`, `rm files/*.cp`,
@@ -221,7 +223,7 @@ Each account: `{ts, name, final, tries, w, ip, vpn, auth, uid, agr, login, first
 | `auth_fail` | cookie rejected — most often `403 User is moderated` | no (IP rotation can't fix it) |
 | `gate_fail` | challenge not cleared in ≤ 6 holds | up to `MAX_TRIES = 3`; streak 2 rotates VPN |
 | `no_play_dialog` | joined but the saved-game "Play" dialog didn't show ≤ 180 s | up to `MAX_TRIES = 3` |
-| `login_fail` | `appStorage.json` username ≠ account name | no |
+| `login_fail` | `appStorage.json` username ≠ account name after the slow-login wait (~117 s) — typically a dead/slow VPN exit | up to `MAX_TRIES = 3`; streak 2 rotates VPN |
 
 The state dict is shared by 3 parallel workers via `claims/` + lock file; `save_rec` writes atomically
 (tmp + replace). `python autojoin.py --watch` loops forever: read creds → newest-first
