@@ -430,6 +430,12 @@ def process(name, raw):
     build_db(cookie)
     inject_and_launch()
     lname, luid = appstorage_user()
+    if (lname or "").lower() != name.lower():
+        # slow VPN / slow first launch: the app may still be signing in — poll appStorage up to 75 s more
+        t_w = time.time() + 75
+        while time.time() < t_w and (lname or "").lower() != name.lower():
+            time.sleep(5)
+            lname, luid = appstorage_user()
     rec["login"] = lname or "none"
     if (lname or "").lower() != name.lower():
         rec["shot"] = shot("loginfail_%s.png" % name)
@@ -591,7 +597,7 @@ def main():
                 prev = st.get(n)
                 if prev is None:
                     todo.append((n, r, 0))
-                elif prev.get("final") in ("gate_fail", "no_play_dialog") and prev.get("tries", 1) < MAX_TRIES:
+                elif prev.get("final") in ("gate_fail", "no_play_dialog", "login_fail") and prev.get("tries", 1) < MAX_TRIES:
                     todo.append((n, r, prev.get("tries", 1)))
             for nm, raw, prevtries in todo:
                 if not try_claim(nm):
@@ -613,12 +619,16 @@ def main():
                 save_rec(nm, rec)
                 with open(RESULTS, "a", encoding="utf-8") as f:
                     f.write(json.dumps(rec) + "\n")
-                if rec.get("final") in ("gate_fail", "no_play_dialog"):
+                if rec.get("final") in ("gate_fail", "no_play_dialog", "login_fail"):
                     try:
                         os.remove(os.path.join(CLAIMS, nm + ".claim"))
                     except OSError:
                         pass
                 print(json.dumps(rec)[:600], flush=True)
+                try:
+                    maybe_rotate(rec)
+                except Exception:
+                    traceback.print_exc()
         except Exception:
             traceback.print_exc()
             time.sleep(5)
