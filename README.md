@@ -1,5 +1,9 @@
 # PX Signup Automation
 
+> **Captcha-locked rescue pipeline (branch `capcha-solver`)** — LDPlayer emulators + per-emulator
+> OpenVPN egress, dashboard local API, coordinate-free join flow: see
+> [docs/CAPTCHA-SOLVER.md](docs/CAPTCHA-SOLVER.md).
+
 Creates accounts on PerimeterX-protected signup pages (verified on Roblox) using:
 
 - a **WebView2 host** — the real Edge engine on Windows, with proxy support and CDP on port 9225

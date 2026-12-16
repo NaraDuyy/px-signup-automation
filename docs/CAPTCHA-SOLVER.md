@@ -1,0 +1,273 @@
+# Captcha Solver — captcha-locked account rescue (branch `capcha-solver`)
+
+The **captcha queue** is the set of ZeroFarm / W Service accounts stuck on Roblox's
+`Join failed: Captcha V2 (403)` lock. Instead of paying a solver service (bonevn) per account, this
+pipeline drives the real Roblox Android client inside LDPlayer 9 emulators on `hoang10` and completes
+the join itself.
+
+An account counts as **solved** the moment the client reports it is inside the experience (in-world):
+- `holds = 0` → the join went through with no challenge shown at all
+- `holds >= 1` → the press-and-hold challenge was cleared with the 20 s hold swipe
+
+Both are "solved" — in-world is the only verdict.
+
+---
+
+## Pipeline
+
+```
+ dashboard API  http://192.168.100.106:5000/api/local/v1
+        │  GET /accounts (locked + "captcha v2") · GET /credentials/list · POST /credentials/batch
+        ▼
+ capcha_pull.py           (desktop, tick 60 s)  →  capcha_outbox.txt ──scp──►  new_cookies.txt (hoang10)
+        ▼
+ 3 × autojoin.py --watch   one per emulator   AJ_SERIAL = 127.0.0.1:5555 | 5557 | 5561
+        │  cookie → Roblox API check → agreements via API → Cookies DB injection → launch
+        │  → deep link → logcat detect → (hold) → final: joined_world / auth_fail / gate_fail / no_play_dialog
+        ▼
+ autojoin_state.json  ──scp──►  desktop → auto_mark_solved.py → POST /api/local/v1/fixes
+                                             note "autojoin joined_world", by "autojoin"
+```
+
+Every 60 s the puller also syncs `autojoin_state.json` back and prints a one-line summary:
+
+```
+locked=20 cand=20 need=0 new=0 outbox=224 | {'joined_world': 68, 'auth_fail': 112, 'no_play_dialog': 10, 'gate_fail': 3, 'login_fail': 1, 'queued': 35}
+```
+
+---
+
+## Files
+
+| File | Host | Role |
+|---|---|---|
+| `capcha_pull.py` | desktop | 60 s tick: locked accounts → creds batch → outbox → scp `new_cookies.txt`; pulls state back |
+| `autojoin.py` | hoang10 | per-emulator worker: cookie inject, launch, deep link, logcat, hold, state, VPN rotation |
+| `auto_mark_solved.py` | desktop | every 5 min: marks new `joined_world` records as fixes on the dashboard |
+| `pool_refill.py` | hoang10 | every 30 min: tops up the VPN Gate pool from the live list (never a one-time download) |
+| `claim_clean.py` | hoang10 | removes orphan `*.claim` files whose account is not in the state |
+| `spawn_watchers.ps1`, `restart_workers.ps1` | hoang10 | kill + respawn the three `autojoin.py --watch` workers |
+| `run_autojoin.bat`, `run_autojoin_w1.bat`, `run_autojoin_w2.bat` | hoang10 | 5555 / 5557 / 5561 launchers (logs `autojoin.log`, `autojoin_w1.log`, `autojoin_w2.log`) |
+| `deploy_rot2.ps1` | hoang10 | expands `vpnpool*.zip` → `vpn\pool`, installs manifest, resets rot idx |
+| `reg_pool_task.ps1`, `reg_mark_task.ps1` | host / desktop | register the two scheduled tasks (`vpn-pool-refill`, `autojoin-auto-mark`) |
+| `rot_logic_test.py` | hoang10 | unit test of `maybe_rotate()` on a fake serial (`127.0.0.1:5599`), stubs `rotate_vpn` |
+| `vpn_rot_test.py` | hoang10 | live single rotation on one emulator |
+
+On hoang10 everything lives in `C:\px-signup\`:
+`autojoin.py`, `new_cookies.txt`, `autojoin_state.json`, `autojoin_results.jsonl`, `claims/`,
+`autojoin_out/` (screenshots), `vpn\pool\*.ovpn` + `vpn\pool\manifest.txt`, `vpn\rot_<port>.json`,
+`vpn\rot_log.txt`, `vpn\pool_refill.log`, `platform-tools\adb.exe` (server on port **5038**).
+
+---
+
+## The dashboard API (how it works)
+
+Base: `http://192.168.100.106:5000/api/local/v1`. Two keys — read from files, **never committed**:
+
+| Header | Key file |
+|---|---|
+| `X-Local-Key` (reads) | `C:\Users\ADMIN\Desktop\local-api-key.txt` |
+| `X-Action-Key` (fix writes) | `Eldorado Uploader\zp env\dashboard-action-api-key.txt` |
+
+### Reads used by `capcha_pull.py`
+
+- `GET /accounts?source=zerofarm&limit=5000`
+  → `{"accounts":[{username, status, status_detail, sold, banned, zf_id, folder, game, snapshot_age_s, ...}]}`
+  Locked filter: `status == "locked"` and `"captcha v2" in status_detail` and not banned / sold.
+- `GET /accounts?source=wservice&limit=5000`
+  → same shape. Filter: `"captcha" in status` or `"captcha" in status_detail`, not banned / sold.
+- `GET /credentials/list?source=zerofarm|wservice`
+  → `{"accounts":[{username, has_password, has_cookie, zf_id, source}]}` — keep only
+  `has_password && has_cookie`.
+- `POST /credentials/batch {"names":[...]}` (≤ 50 per call)
+  → `{"accounts":[{username, cookie, ...}], "missing":[...]}`.
+  A usable cookie is a single line containing `_|WARNING` (no `\n` / `\t`); it is appended to the
+  outbox as `Name:<cookie>` and becomes one line of `new_cookies.txt`.
+
+### Writes used by `auto_mark_solved.py` (same request as `eldorado/mark_fixed.py add`)
+
+- `POST /fixes  {"accounts":[...], "note":"autojoin joined_world", "by":"autojoin"}`
+  → one row per account: `{account, status, fix_id}`. `status: "pending"` = accepted and queued for the
+  dashboard fix worker; `not_on_farm` / `unknown_account` = refused (not retried, stored as-is).
+  `fix_id` is recorded in `auto_marked.json` so the same account is never posted twice.
+- `GET /fixes?limit=N` / `?state=...` / `?account=...`
+  → `{"ok":..., "fixes":[{fix_id, username, source, state, detail, by, note, requested_at, acted_at,
+  followup_state, followup_detail, ...}]}` — read back to verify a filed fix.
+  A typical verdict for our accounts: `state: done`, detail
+  `not locked: running at the snapshot -- nothing to clear` — because the account is already in-game
+  by the time the fix worker looks.
+
+```bash
+# locked accounts
+curl -s -H "X-Local-Key: $KEY" \
+  "http://192.168.100.106:5000/api/local/v1/accounts?source=zerofarm&limit=50" \
+  | jq '.accounts[] | select(.status=="locked")'
+
+# file a fix (what auto_mark_solved.py does)
+curl -s -H "X-Action-Key: $AKEY" -H "Content-Type: application/json" \
+  -d '{"accounts":["Name1"],"note":"autojoin joined_world","by":"autojoin"}' \
+  http://192.168.100.106:5000/api/local/v1/fixes
+```
+
+### Roblox-side APIs used inside `autojoin.py`
+
+- `GET https://users.roblox.com/v1/users/authenticated` (Cookie: `.ROBLOSECURITY=…`,
+  UA `Roblox/WinInet`) → 200 `{name, id}` or an error message. `403 User is moderated` becomes
+  `final: auth_fail` immediately — no emulator time is wasted.
+- `GET/POST https://apis.roblox.com/user-agreements/v1/agreements-resolution/app` + `/acceptances`
+  (retry with `X-CSRF-TOKEN` on 403) → accepts the "Updated Agreements" dialog **via API** before the
+  app launches; `rec["agr"]` logs e.g. `post200 left0`.
+- Deep link: `roblox://experiences/start?placeId=920587237` (Adopt Me), opened with
+  `adb shell am start -a android.intent.action.VIEW -d <DEEP> -p com.roblox.client`.
+
+---
+
+## Staying off coordinates
+
+Rule: **no screen-and-tap navigation.** Every step is API / file / logcat driven. Only one raw
+coordinate gesture remains — the captcha hold swipe (plus the OpenVPN app's own import flow and a few
+dialog-recovery fallbacks).
+
+| Need | Instead of tapping | How it is done |
+|---|---|---|
+| launch the app | launcher icon | `adb shell monkey -p com.roblox.client -c android.intent.category.LAUNCHER 1` |
+| open Adopt Me | browse the UI | deep link intent `am start -a android.intent.action.VIEW -d roblox://experiences/start?placeId=920587237 -p com.roblox.client` |
+| login | typing user/pass | inject `.ROBLOSECURITY` into `/data/data/com.roblox.client/app_webview/Default/Cookies` (copied from template `rbx_Cookies_orig`), push as root, `chown 10028:10028`, `chmod 600` |
+| verify who is logged in | read the screen | `su 0 cat files/appData/LocalStorage/appStorage.json` → compare `"Username"` to the account name; mismatch → `login_fail` |
+| "Updated Agreements" dialog | tap I Agree | `accept_agreements()` API call before launch; `agree_dialog()` + tap (576,602) only as fallback |
+| did the join start? | OCR a screenshot | `adb shell logcat -d -t 400` → `JOIN_RE = /Joining game\|Entered play\|Connection accepted/`, `CHAL_RE = /challeng\|status:40[0-9]\|Join Error/i` |
+| did we land in-world? | pixel-hunt the Play button | screenshot **booleans only**: `play_dialog_visible()` = green mean over (560–640, 580–625); `consent_visible` = white-ratio bands; `disconnected_dialog` = white band + dark header; `webview_closable` = light header; `challenge_ready` = dark button band (b 60–200, b > g) |
+| who processes which account | DB lock / queue service | `try_claim()` = `open("claims/<name>.claim","x")` (O_EXCL); `save_rec()` = `.lock` spin + tmp + `os.replace`; `claim_clean.py` removes orphan claims |
+| exit IP | — | `adb shell curl -s --max-time 12 https://api.ipify.org` |
+| "Disconnected … (273)" dialog | (fallback tap only) | detected by pixel booleans → tap Reconnect (822,534) |
+
+Coordinate exceptions (fixed LDPlayer 1280×720 geometry):
+
+- **Captcha hold** — `input swipe 636 256 646 256 20000` (20 s). Before holding: wait for
+  `challenge_ready()` (≤ 60 s); after: logcat ≤ 90 s for `JOIN_RE`. If not joined — tap X (50,46),
+  re-open the deep link, retry, up to 6 holds. After 6 → `gate_fail`.
+- **OpenVPN import / rotate chain** — `1047,99 → 150,507 → 150,290 → 86,670 → 1230,95 → 80,305 → 940,610`
+  (menu → import from file → Downloads → `dev.ovpn` → OK → accept → profile row → Connect → VPN
+  confirm dialog). App UI, unavoidable, once per rotation.
+- **Dialog fallbacks** — I Agree (576,602), Reconnect (822,534), challenge X (50,46),
+  cookie consent (851,583), webview X (45,46).
+
+---
+
+## VPN egress, pool, rotation, auto-refill
+
+Each emulator runs **OpenVPN for Android** (`de.blinkt.openvpn`, F-Droid
+`de.blinkt.openvpn_212.apk`) — no proxies: `settings put global http_proxy :0`, the old
+`relay_aw` processes and ports 18081–18083 are retired. Each emulator has its **own** exit IP; the
+host's own IP is never allowed as a device IP.
+
+### Pool layout (`C:\px-signup\vpn\pool\`)
+
+- `<name>.ovpn` — VPN Gate configs with the plain `#auth-user-pass` line replaced by an inline
+  block (`<auth-user-pass>` / `vpn` / `vpn` / `</auth-user-pass>`) — VPNGate's public credentials,
+  needed because the profile must connect without an auth prompt.
+- `manifest.txt` — one line per config: `<file> <host> <ip> <port> <cc> <speed_mbps>` (autojoin
+  requires ≥ 6 fields). Workers read it **fresh** at every rotation, so new entries are live without a
+  restart.
+- **Excluded: `public-vpn-*` hosts** — they NAT many clients to one shared egress IP
+  (`219.100.37.244` collision produced `gate_fail`) and some volunteers give `AUTH_FAILED` / TCP
+  timeouts.
+
+### Rotation (`autojoin.py`)
+
+- `AJ_ROTATE_EVERY` (default **3**): after 3 `joined_world` on an emulator → `maybe_rotate()` →
+  `rotate_vpn(reason)`.
+- Health trigger: **2 consecutive `gate_fail`** → rotate too (bad egress).
+- `rotate_vpn()` steps: `am force-stop de.blinkt.openvpn` → poll `adb get-state == device` (adb
+  detaches during the switch, ≤ 30 s) → **wipe the profile store** (`su 0 cp vpnlist_empty.xml
+  /data/data/de.blinkt.openvpn/shared_prefs/VPNList.xml`, `chown u0_a26:u0_a26`, `rm files/*.cp`,
+  `rm /sdcard/Download/*.ovpn`) → push `pool\<next>.ovpn` as `/sdcard/Download/dev.ovpn` → tap the
+  import→connect chain → poll `api.ipify.org` (12 × 3 s) → new IP must be ≠ host **and** ≠ any other
+  emulator's IP → save `rot_<port>.json` `{idx, host, ip, ts, reason, joined_since, gate_streak}`
+  and append `vpn\rot_log.txt`.
+- Dead candidates are auto-skipped: up to 12 tries per rotation, ~40 s each.
+- `rec["ip"]` and `rec["vpn"]` on every account record → accounts-per-IP is auditable.
+- Caveat: a host reboot does **not** auto-reconnect the VPN — open the app and tap the profile again
+  on each device (or let the first rotation do it).
+
+### Auto-refill — never a one-time download
+
+VPN Gate only publishes ~100 live servers at a time and the list turns over every 1–2 h
+(95/98 hostnames changed between two fetches 20 min apart), so any manual download goes stale
+immediately. `pool_refill.py` runs on hoang10 from the scheduled task **`vpn-pool-refill` every 30 min**
+(and once at deploy time):
+
+1. `GET https://www.vpngate.net/api/iphone/` — CSV, header is line 1 and starts with `#HostName`
+   (`hdr[0].lstrip('#')`, data rows have ≥ 15 columns).
+2. Skip `public-vpn-*`, the `SKIP` set (hosts currently in use) and every hostname already in
+   `manifest.txt`.
+3. base64-decode `OpenVPN_ConfigData_Base64` → inline auth → write `r<ts>_<host>.ovpn` → append the
+   manifest line.
+4. Log `refill: rows=.. added=.. manifest=..` to `vpn\pool_refill.log` (a quiet run logs `added=0`).
+
+Deploy trace: first run `rows=99 added=20 manifest=180` — pool went 160 → 180 without anyone asking.
+Runway: one server per 3 joined accounts per emulator → 180 entries ≈ 540 joined accounts before the
+pool wraps, while the refill keeps extending it in the background.
+
+---
+
+## Result taxonomy (`autojoin_state.json`)
+
+Each account: `{ts, name, final, tries, w, ip, vpn, auth, uid, agr, login, first, holds, shots, ...}`
+
+| final | meaning | retry? |
+|---|---|---|
+| `joined_world` | in the experience — **solved** (holds 0 = no challenge, ≥1 = hold cleared) | no |
+| `auth_fail` | cookie rejected — most often `403 User is moderated` | no (IP rotation can't fix it) |
+| `gate_fail` | challenge not cleared in ≤ 6 holds | up to `MAX_TRIES = 3`; streak 2 rotates VPN |
+| `no_play_dialog` | joined but the saved-game "Play" dialog didn't show ≤ 180 s | up to `MAX_TRIES = 3` |
+| `login_fail` | `appStorage.json` username ≠ account name | no |
+
+The state dict is shared by 3 parallel workers via `claims/` + lock file; `save_rec` writes atomically
+(tmp + replace). `python autojoin.py --watch` loops forever: read creds → newest-first
+(`reversed(read_creds())` so a freshly locked account is picked up before the backlog) → claim →
+process → save.
+
+---
+
+## Runbook
+
+On hoang10 (ssh `ADMIN@100.115.116.16`):
+
+```powershell
+# adb server (port 5038) must be started detached, then connect the emulators
+C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5555
+C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5557
+C:\px-signup\platform-tools\adb.exe -P 5038 connect 127.0.0.1:5561
+
+# start / restart the three autojoin workers
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\restart_workers.ps1
+Get-Content C:\px-signup\autojoin.log -Tail 5
+```
+
+On the desktop:
+
+```bat
+py -3 capcha_pull.py            :: the 60 s puller + state sync (long running, pid ~ forever)
+py -3 auto_mark_solved.py --dry :: see what would be marked; without --dry → one tick (task runs it every 5 min)
+```
+
+Checks:
+
+- `capcha_pull.log` last line: `locked=.. cand=.. need=0 new=0 outbox=.. | {...counts}`
+- `auto_mark.log`: `marked N: {'pending': k}` (accepted fixes) / `not_on_farm`
+- `vpn\rot_log.txt`: `HH:MM:SS <serial> <host> -> <ip> <hostip> (<reason>)`
+- per-device IP: `adb -s 127.0.0.1:5555 shell curl -s https://api.ipify.org` (must be distinct, ≠ host)
+
+**After a host reboot:** adb connect → `settings get global http_proxy` must be `:0` → open the
+OpenVPN app and tap the profile on each device (VPN does not auto-reconnect) → in-device ipify
+distinct and ≠ host → `restart_workers.ps1`.
+
+## Do not
+
+- Do not `adb reboot`; do not `ldconsole modify` (it strips `basicSettings.adbDebug`).
+- Never commit `new_cookies.txt`, `capcha_outbox.txt`, `autojoin_state.json`, `auto_marked.json`,
+  API key files, VPN `.ovpn` files (they embed the VPNGate auth block) or `*.png` shots.
+- Do not add `public-vpn-*` to the pool; do not expect IP rotation to fix `403 User is moderated`.
+- Read-only against the dashboard: only `POST /fixes` writes (the mark-solved record); nothing here
+  touches bonevn, budgets or the done-list.
