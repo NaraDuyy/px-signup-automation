@@ -272,7 +272,9 @@ distinct and ≠ host → `restart_workers.ps1`.
 - A clone inherits the source's VPN profile → it boots on the **same exit IP** as the source.
   Rotate every new device to its own server before starting its worker (`rot_one.py 127.0.0.1:<port>`).
 - The pristine `leidian2` had never granted OpenVPN's file permission → the "Allow … photos/media/files"
-  dialog blocked the import taps; one `input tap 824 500` fixes it.
+  dialog blocked the import taps; one `input tap 824 500` fixes it. It also carried an old Roblox
+  (2.749.1427) — update it with `adb -s 127.0.0.1:5559 install -r C:\px-signup\roblox_latest.apk`
+  (→ 2.750.2046) or the deep-link flow never reaches a challenge/join.
 - `SERIALS` in `autojoin.py` must list all 10 serials — it is the collision guard for rotation.
 - Seed `vpn\rot_<port>.json` with disjoint `{"idx": N}` so parallel rotations walk different parts of
   the pool. The first pool entries can be stale (VPNGate `AUTH_FAILED`); `rotate_vpn()` now TCP-checks
