@@ -530,14 +530,17 @@ def save_state(s):
 def read_creds():
     out = []
     try:
-        for line in open(CREDS, encoding="utf-8"):
-            line = line.strip()
-            if not line or ":" not in line:
-                continue
-            nm, raw = line.split(":", 1)
-            out.append((nm.strip(), raw))
-    except FileNotFoundError:
-        pass
+        data = open(CREDS, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError):
+        # capcha_pull.py scp-replaces new_cookies.txt every tick; a read can hit a transient
+        # PermissionError. Treat it as "no creds this pass" instead of crashing the worker.
+        return []
+    for line in data.splitlines():
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        nm, raw = line.split(":", 1)
+        out.append((nm.strip(), raw))
     return out
 
 
@@ -577,35 +580,48 @@ def save_rec(nm, rec):
 
 def main():
     watch = "--watch" in sys.argv
+    import traceback
     while True:
-        st = load_state()
-        todo = []
-        # newest-first: capcha_pull appends fresh locked accounts to the end of new_cookies.txt,
-        # so reversed() makes the just-locked accounts the first thing the workers pick up.
-        for n, r in reversed(read_creds()):
-            prev = st.get(n)
-            if prev is None:
-                todo.append((n, r, 0))
-            elif prev.get("final") in ("gate_fail", "no_play_dialog") and prev.get("tries", 1) < MAX_TRIES:
-                todo.append((n, r, prev.get("tries", 1)))
-        for nm, raw, prevtries in todo:
-            if not try_claim(nm):
-                continue
-            print("processing", nm, SERIAL, flush=True)
-            rec = process(nm, raw)
-            rec["tries"] = prevtries + 1
-            rec["w"] = SERIAL[-4:]
-            rec["ip"] = dev_ip()
-            rec["vpn"] = load_rot().get("host", "")
-            save_rec(nm, rec)
-            with open(RESULTS, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec) + "\n")
-            if rec.get("final") in ("gate_fail", "no_play_dialog"):
+        try:
+            st = load_state()
+            todo = []
+            # newest-first: capcha_pull appends fresh locked accounts to the end of new_cookies.txt,
+            # so reversed() makes the just-locked accounts the first thing the workers pick up.
+            for n, r in reversed(read_creds()):
+                prev = st.get(n)
+                if prev is None:
+                    todo.append((n, r, 0))
+                elif prev.get("final") in ("gate_fail", "no_play_dialog") and prev.get("tries", 1) < MAX_TRIES:
+                    todo.append((n, r, prev.get("tries", 1)))
+            for nm, raw, prevtries in todo:
+                if not try_claim(nm):
+                    continue
+                print("processing", nm, SERIAL, flush=True)
                 try:
-                    os.remove(os.path.join(CLAIMS, nm + ".claim"))
-                except OSError:
-                    pass
-            print(json.dumps(rec)[:600], flush=True)
+                    rec = process(nm, raw)
+                except Exception:
+                    traceback.print_exc()
+                    try:
+                        os.remove(os.path.join(CLAIMS, nm + ".claim"))
+                    except OSError:
+                        pass
+                    continue
+                rec["tries"] = prevtries + 1
+                rec["w"] = SERIAL[-4:]
+                rec["ip"] = dev_ip()
+                rec["vpn"] = load_rot().get("host", "")
+                save_rec(nm, rec)
+                with open(RESULTS, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(rec) + "\n")
+                if rec.get("final") in ("gate_fail", "no_play_dialog"):
+                    try:
+                        os.remove(os.path.join(CLAIMS, nm + ".claim"))
+                    except OSError:
+                        pass
+                print(json.dumps(rec)[:600], flush=True)
+        except Exception:
+            traceback.print_exc()
+            time.sleep(5)
         if not watch:
             break
         time.sleep(5)
