@@ -313,6 +313,38 @@ Same recipe, 10 more clones (`leidian10` … `leidian19` → ports 5575 … 5593
 - Host load at 20 emulators: load average ~90 % on 72 threads (10 emulators ~50 %), RAM 50+ GB free.
   **Throughput is CPU-bound — expect no linear gain over 10 emulators** (10 was 24/hr vs 33/hr at 3).
 
+## 24/7 self-heal
+
+The fleet is kept alive by two 5-min `/it` tasks (hidden PowerShell) plus the existing 15-min watchdog.
+
+**`heal20.ps1`** — task `heal20` on the solver host (`/sc minute /mo 5 /it`, hidden). One line per run in
+`heal20.log`: `dev=20/20 fixed= repair= workers= pool= stAge=` (age of `autojoin_state.json` in minutes).
+1. `adb -P 5038 start-server`, re-read `adb devices`; every missing/offline `127.0.0.1:55xx` gets an
+   `adb connect` first (`fixed=`).
+2. Still not `device` → two-strike timer in `heal20_state.txt` (`serial=epoch`). If a serial has been bad
+   for ≥ 4 min (2 ticks) → `ldconsole reboot --index i` **and** `ldconsole launch --index i`
+   (`repair=i:port`). The 2-tick wait is deliberate: a worker's own VPN rotation drops the serial for a
+   few seconds (force-stop) and must not trigger a reboot.
+3. `autojoin.py` process count < 20 → `schtasks /run /tn startw10` (respawns all 20), throttled to one
+   restart per 10 min via `heal20_wlast.txt`.
+4. `vpn/pool/manifest.txt` < 150 lines → `schtasks /run /tn vpn-pool-refill`.
+5. `watchdog10.ps1` (task `wd10`, 15 min) is the same worker check: now `count < 20` (was `== 0`).
+
+**`heal_pull.ps1`** — task `heal_pull` on the desktop (5 min, hidden), log `heal_pull.log`:
+- `capcha_pull.py` not running → start `python.exe "…\roblox-account-checker\capcha_pull.py"` hidden.
+- its log silent ≥ 15 min (ticks are ~63 s) → kill + restart.
+- `autojoin-auto-mark` task has not fired in 20 min → `schtasks /run /tn autojoin-auto-mark`.
+
+**Failure this guards against (2026-12-17 ~21:53):** the adb server lost every `127.0.0.1:55xx` serial
+(devices showed as `emulator-5556…5584`). Workers' `adb -s 127.0.0.1:555x` → "device not found" →
+`login: none` → `login_fail` loops with 0 joins for ~2 h. `adb connect` restored 19/20; leidian0's adb
+port refused (dead) → `ldconsole reboot --index 0` fixed it.
+
+**Known limit:** `AutoAdminLogon=0` on that host — a Windows reboot leaves no interactive session, so all
+`/it` tasks (heal20, arrange20, startw10) stay idle until an admin logs on at the console. After logon
+`heal20` re-launches/ connects devices and `startw10` (via the same check) respawns workers; VPN tunnels
+re-establish through the normal rotate-on-login_fail path.
+
 ## Do not
 
 - Do not `adb reboot`; do not `ldconsole modify` (it strips `basicSettings.adbDebug`).
