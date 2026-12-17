@@ -21,7 +21,7 @@ Both are "solved" — in-world is the only verdict.
         ▼
  capcha_pull.py           (desktop, tick 60 s)  →  capcha_outbox.txt ──scp──►  new_cookies.txt (hoang10)
         ▼
- 10 × autojoin.py --watch   one per emulator   AJ_SERIAL = 127.0.0.1:5555 … 5573 (odd ports, 5555 + 2·idx)
+ 20 × autojoin.py --watch   one per emulator   AJ_SERIAL = 127.0.0.1:5555 … 5593 (odd ports, 5555 + 2·idx)
         │  cookie → Roblox API check → agreements via API → Cookies DB injection → launch
         │  → deep link → logcat detect → (hold) → final: joined_world / auth_fail / gate_fail / no_play_dialog
         ▼
@@ -46,8 +46,8 @@ locked=20 cand=20 need=0 new=0 outbox=224 | {'joined_world': 68, 'auth_fail': 11
 | `auto_mark_solved.py` | desktop | every 5 min: marks new `joined_world` records as fixes on the dashboard |
 | `pool_refill.py` | hoang10 | every 30 min: tops up the VPN Gate pool from the live list (never a one-time download) |
 | `claim_clean.py` | hoang10 | removes orphan `*.claim` files whose account is not in the state |
-| `spawn_watchers10.ps1`, `spawn_watchers.ps1`, `restart_workers.ps1` | hoang10 | kill + respawn the 10 `autojoin.py --watch` workers |
-| `run_autojoin.bat`, `run_autojoin_w1.bat` … `run_autojoin_w9.bat` | hoang10 | per-port launchers: 5555(w0) 5557(w1) 5561(w2) 5559(w3) 5563(w4) 5565(w5) 5567(w6) 5569(w7) 5571(w8) 5573(w9); logs `autojoin.log`, `autojoin_wN.log` |
+| `spawn_watchers10.ps1` (= `spawn_watchers20.ps1`), `spawn_watchers.ps1`, `restart_workers.ps1` | hoang10 | kill + respawn the 20 `autojoin.py --watch` workers (hidden `Start-Process -WindowStyle Hidden`) |
+| `run_autojoin.bat`, `run_autojoin_w1.bat` … `run_autojoin_w19.bat` | hoang10 | per-port launchers: 5555(w0) 5557(w1) 5561(w2) 5559(w3) 5563(w4) … 5573(w9), then straight 5575(w10) 5577(w11) … 5593(w19); logs `autojoin.log`, `autojoin_wN.log` |
 | `deploy_rot2.ps1` | hoang10 | expands `vpnpool*.zip` → `vpn\pool`, installs manifest, resets rot idx |
 | `reg_pool_task.ps1`, `reg_mark_task.ps1` | host / desktop | register the two scheduled tasks (`vpn-pool-refill`, `autojoin-auto-mark`) |
 | `rot_logic_test.py` | hoang10 | unit test of `maybe_rotate()` on a fake serial (`127.0.0.1:5599`), stubs `rotate_vpn` |
@@ -238,13 +238,13 @@ On hoang10 (ssh `ADMIN@100.115.116.16`):
 
 ```powershell
 # adb server (port 5038) must be started detached, then connect the emulators
-# 10 instances: leidian0..leidian9 → 127.0.0.1:5555, 5557, 5559, 5561, 5563, 5565, 5567, 5569, 5571, 5573
-foreach ($p in 5555,5557,5559,5561,5563,5565,5567,5569,5571,5573) { & C:\px-signup\platform-tools\adb.exe -P 5038 connect ('127.0.0.1:' + $p) }
+# 20 instances: leidian0..leidian19 → 127.0.0.1:5555, 5557, … 5593 (port = 5555 + 2·idx)
+foreach ($p in 5555..5593) { if ($p % 2) { & C:\px-signup\platform-tools\adb.exe -P 5038 connect ('127.0.0.1:' + $p) } }
 
-# start / restart all 10 autojoin workers (detached — run through schtasks so it survives the ssh session)
+# start / restart all 20 autojoin workers (detached — run through schtasks so it survives the ssh session)
 schtasks /create /tn startw10 /tr "powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\spawn_watchers10.ps1" /sc once /st 00:00 /it /f
 schtasks /run /tn startw10
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\check_workers.ps1   # expect count=10
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\px-signup\check_workers20.ps1   # expect count=20
 ```
 
 On the desktop:
@@ -283,6 +283,35 @@ distinct and ≠ host → `restart_workers.ps1`.
   `ldconsole launch` called from an ssh session fails silently, and ssh-launched workers die when that
   ssh session closes.
 - Verify: `check_workers.ps1` → `count=10`; `devip10.ps1` → 10 distinct IPs, none = host.
+
+### Scaling to 20 emulators (done 2026-12-17 ~11:40)
+
+Same recipe, 10 more clones (`leidian10` … `leidian19` → ports 5575 … 5593):
+
+- `clone20.ps1` — `ldconsole copy --name leidian10..19 --from 3` (~5 s each, 3.6 GB per VM); host disk 371 GB free.
+- `boot20.ps1` — `ldconsole launch --index 10..19` via `/it` task, 60 s settle, `adb connect 127.0.0.1:5575..5593`
+  (`adb devices` can show `offline` for the first ~90 s after a clone's first boot — reconnect and re-check
+  `getprop sys.boot_completed` before touching the device).
+- Clones inherit OpenVPN + Roblox 2.750.2046 + their data → verified (`chknew.ps1`: boot=1, both packages, proxy `:0`).
+- `seed20.ps1` — `rot_<port>.json` `{"idx": 200 + 10·(i-10)}` → 5575:200, 5577:210, … 5593:290 (pool 432 at the time;
+  `vpn-pool-refill` keeps adding → re-seed any time only to spread parallel walks).
+- `rotnew10.ps1` — parallel `rot_one.py` for the 10 new serials (hidden, `rotn_<port>.txt/.err`).
+  **2 of 10 failed the first pass**: 5577 looped into TLS-timeout servers; 5583's OpenVPN ended up a
+  zombie (screencap returned 0 bytes, no UI) → `ldconsole reboot --index 14` (index = (port−5555)/2 →
+  `reboot14.ps1`) then a single `rotretry.ps1 127.0.0.1:5583` fixed it.
+  (Note: index 13 = port 5581, NOT 5583 — a wrong index reboots another device's VPN; its OpenVPN
+  reconnects by itself after a reboot, but re-verify the IP list after any reboot.)
+- A worker fleet may be respawned at any moment by `wd10` (SYSTEM watchdog, every 15 min, restarts all when
+  count=0) → **disable `wd10` (`schtasks /change /tn wd10 /disable`) before stopping workers for maintenance**,
+  re-enable after `startw10`.
+- After ~20 min of runtime several of the fresh clones' VPN tunnels die (curl → empty / host IP):
+  `devip20.ps1` shows blanks; simply re-run `rot_one.py` for those serials in parallel (`rotr8.ps1`).
+  **The `others` collision scan is `dev_ip()` per serial — it returns "" when a device is mid-rotation or
+  saturated, so duplicates DO slip through** → always finish with a `diag20b.ps1` sweep and check 20 unique IPs.
+- `SERIALS` in `autojoin.py` extended to 20; `gen_bats20.py` → `run_autojoin_w10..w19.bat`;
+  `spawn_watchers10.ps1` (= `spawn_watchers20.ps1`) spawns all 20; `check_workers20.ps1` / `devip20.ps1`.
+- Host load at 20 emulators: load average ~90 % on 72 threads (10 emulators ~50 %), RAM 50+ GB free.
+  **Throughput is CPU-bound — expect no linear gain over 10 emulators** (10 was 24/hr vs 33/hr at 3).
 
 ## Do not
 
