@@ -13,7 +13,10 @@ import urllib.request, urllib.error
 BASE = r"C:\px-signup"
 ADB = os.path.join(BASE, "platform-tools", "adb.exe")
 SERIAL = os.environ.get("AJ_SERIAL", "127.0.0.1:5565")
+if "--serial" in sys.argv:
+    SERIAL = sys.argv[sys.argv.index("--serial") + 1]
 ADB_P = ["-P", "5038", "-s", SERIAL]
+CNW = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW: never flash a console for adb children
 CLAIMS = os.path.join(BASE, "claims")
 OUT = os.path.join(BASE, "autojoin_out")
 CREDS = os.path.join(BASE, "new_cookies.txt")
@@ -41,7 +44,7 @@ _HIP: "str | None" = None
 def dev_ip(serial=None):
     a = [ADB, "-P", "5038", "-s", serial or SERIAL, "shell", "curl", "-s", "--max-time", "12", "https://api.ipify.org"]
     try:
-        r = subprocess.run(a, capture_output=True, timeout=45)
+        r = subprocess.run(a, capture_output=True, timeout=45, creationflags=CNW)
         t = (r.stdout or b"").decode("utf-8", "replace").strip()
         return t if re.match(r"^\d+\.\d+\.\d+\.\d+$", t) else ""
     except Exception:
@@ -183,7 +186,7 @@ def maybe_rotate(rec):
 
 def adb(*a, timeout=90):
     try:
-        r = subprocess.run([ADB] + ADB_P + list(a), capture_output=True, timeout=timeout)
+        r = subprocess.run([ADB] + ADB_P + list(a), capture_output=True, timeout=timeout, creationflags=CNW)
         return (r.stdout or b"").decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         return ""
