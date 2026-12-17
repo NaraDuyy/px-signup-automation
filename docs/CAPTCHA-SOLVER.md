@@ -340,10 +340,25 @@ The fleet is kept alive by two 5-min `/it` tasks (hidden PowerShell) plus the ex
 `login: none` → `login_fail` loops with 0 joins for ~2 h. `adb connect` restored 19/20; leidian0's adb
 port refused (dead) → `ldconsole reboot --index 0` fixed it.
 
-**Known limit:** `AutoAdminLogon=0` on that host — a Windows reboot leaves no interactive session, so all
-`/it` tasks (heal20, arrange20, startw10) stay idle until an admin logs on at the console. After logon
-`heal20` re-launches/ connects devices and `startw10` (via the same check) respawns workers; VPN tunnels
-re-establish through the normal rotate-on-login_fail path.
+**Host reboot (observed 2026-12-18 00:08):** the host hard-reset at 23:54 (event 6008 "previous system
+shutdown was unexpected"; no 1074 / no BugCheck) and the console session came back logged-on at 00:09
+(`quser` — so auto-sign-in does work in practice despite `AutoAdminLogon=0` in the registry read).
+`heal20` then did the whole recovery alone: 00:11 `dev=0/20 workers=0 ->startw10` · 00:16 `repair=` all 20
+(`reboot --index i` + `launch --index i`) · 00:21 `dev=19/20 fixed=… repair=15:5585` · 00:26 `dev=20/20`.
+The host has reset like this five times in four days (12-13 23:55, 12-14 00:12, 12-15 15:42, 12-16 19:23,
+12-17 23:54) — always unexpected, never a clean 1074. That is the power/hypervisor side of the rental box,
+not fixable from inside; the heal layer is what makes it survivable.
+
+**Crash side-effects — state corruption (fixed):** a crash can catch `save_state()` mid-write and leave
+`autojoin_state.json` truncated; `load_state()` then returns `{}` and workers rewrite the ledger from
+scratch (it went 554 → 10 records after the 00:08 reboot). Fix: `save_state()` now writes
+`autojoin_state.json.tmp` and `os.replace()`s it (atomic), and the ledger was restored by merging the
+last good scp copy with the post-reboot records. `claim_clean_old.py` removes claim files with no state
+record older than 2 min (orphans from crashes / killed workers) without touching fresh in-flight claims.
+App-level crashes seen in the Application log: `adb.exe` faulting in `ucrtbase.dll` (5× on 12-14,
+3× at 22:02 on 12-17 + 1 at 00:16 on 12-18) and `Ld9BoxHeadless.exe`/`dnplayer.exe` in
+`libOpenglRender.dll`/`dnplycore.dll` (mostly 12-14/15; one `Ld9BoxHeadless` KERNELBASE crash at 22:02:40
+on 12-17 — same minute as the adb serial loss).
 
 ## Do not
 

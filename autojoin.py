@@ -551,8 +551,10 @@ def load_state():
 
 
 def save_state(s):
-    with open(STATE, "w", encoding="utf-8") as f:
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1)
+    os.replace(tmp, STATE)
 
 
 def read_creds():
