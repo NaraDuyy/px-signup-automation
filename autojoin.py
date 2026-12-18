@@ -36,6 +36,8 @@ os.makedirs(OUT, exist_ok=True)
 VPN = os.path.join(BASE, "vpn")
 POOL = os.path.join(VPN, "pool")
 ROTATE_EVERY = int(os.environ.get("AJ_ROTATE_EVERY", "3") or 0)  # 0 = rotation off
+CLAIM_STALE = int(os.environ.get("AJ_CLAIM_STALE", "3600") or 0)  # steal claims older than this (worker died mid-run)
+ANR_TAP = (430, 484)  # "Wait" row of Android's "System UI isn't responding" dialog (1280x720)
 SERIALS = ["127.0.0.1:5555", "127.0.0.1:5557", "127.0.0.1:5559", "127.0.0.1:5561", "127.0.0.1:5563",
            "127.0.0.1:5565", "127.0.0.1:5567", "127.0.0.1:5569", "127.0.0.1:5571", "127.0.0.1:5573",
            "127.0.0.1:5575", "127.0.0.1:5577", "127.0.0.1:5579", "127.0.0.1:5581", "127.0.0.1:5583",
@@ -55,10 +57,11 @@ def dev_ip(serial=None):
 
 def host_ip():
     global _HIP
-    if _HIP is None:
-        try:
-            _HIP = urllib.request.urlopen("https://api.ipify.org", timeout=15).read().decode().strip()
-        except Exception:
+    # no long-lived cache: the host uplink is a dynamic residential IP and can be re-leased mid-day
+    try:
+        _HIP = urllib.request.urlopen("https://api.ipify.org", timeout=15).read().decode().strip()
+    except Exception:
+        if _HIP is None:
             _HIP = ""
     return _HIP
 
@@ -100,6 +103,25 @@ def tcp_ok(ip, port, timeout=4):
         return False
 
 
+def used_ips():
+    """Exit IPs currently recorded for the other 19 emulators (vpn/rot_<port>.json) - cheap, no adb."""
+    out = set()
+    try:
+        mine = os.path.basename(_rot_path())
+        for fn in os.listdir(VPN):
+            if fn == mine or not (fn.startswith("rot_") and fn.endswith(".json")):
+                continue
+            try:
+                d = json.load(open(os.path.join(VPN, fn), encoding="utf-8"))
+                if d.get("ip"):
+                    out.add(d["ip"])
+            except Exception:
+                pass
+    except OSError:
+        pass
+    return out
+
+
 def rotate_vpn(reason=""):
     """Swap this emulator's OpenVPN profile to the next pool server; True once a new distinct exit IP is up."""
     entries = pool_entries()
@@ -114,6 +136,8 @@ def rotate_vpn(reason=""):
         idx += 1
         if port and not tcp_ok(ip, port):
             continue  # dead candidate: skip without touching the device (VPNGate churns hourly)
+        if ip == hi or ip in used_ips():
+            continue  # candidate exit already in use by another emulator (or is the host uplink)
         try:
             adb("shell", "am", "force-stop", "de.blinkt.openvpn")
             time.sleep(2)
@@ -146,7 +170,7 @@ def rotate_vpn(reason=""):
                 new_ip = dev_ip()
                 if new_ip and new_ip != hi:
                     break
-            others = [x for x in (dev_ip(s) for s in SERIALS if s != SERIAL) if x] if (new_ip and new_ip != hi) else []
+            others = used_ips() if (new_ip and new_ip != hi) else set()
             if new_ip and new_ip != hi and new_ip not in others:
                 rs = load_rot()
                 rs.update({"idx": idx, "host": host, "ip": new_ip, "ts": time.strftime("%H:%M:%S"), "reason": reason})
@@ -200,6 +224,20 @@ def tap(x, y):
 
 def hold():
     adb("shell", "input", "swipe", "636", "256", "646", "256", "20000", timeout=90)
+
+
+def anr_dismiss():
+    """Android's 'System UI isn't responding' ANR dialog sits above the challenge and swallows every tap.
+    Detect via the focused-window dump and press its 'Wait' row so the hold can land."""
+    try:
+        d = adb("shell", "dumpsys window windows | grep mCurrentFocus", timeout=25)
+    except Exception:
+        return False
+    if "Application Not Responding" in d:
+        tap(*ANR_TAP)
+        time.sleep(2)
+        return True
+    return False
 
 
 def shot(name):
@@ -484,6 +522,8 @@ def process(name, raw):
         tries += 1
         t1 = time.time()
         while time.time() - t1 < 60:
+            if anr_dismiss():
+                continue
             if challenge_ready(shot("chk_%s.png" % name)):
                 break
             time.sleep(2)
@@ -595,12 +635,26 @@ MAX_TRIES = 3
 def try_claim(nm):
     """exclusive claim so parallel workers (one per emulator) don't grab the same account"""
     os.makedirs(CLAIMS, exist_ok=True)
+    p = os.path.join(CLAIMS, nm + ".claim")
     try:
-        with open(os.path.join(CLAIMS, nm + ".claim"), "x") as f:
+        with open(p, "x") as f:
             f.write(SERIAL + " " + time.strftime("%H:%M:%S"))
         return True
     except FileExistsError:
+        pass
+    # self-heal: a worker that dies between claim and record leaves the claim behind forever and
+    # blocks the account for good -> steal claims older than CLAIM_STALE
+    try:
+        if CLAIM_STALE and time.time() - os.path.getmtime(p) > CLAIM_STALE:
+            os.remove(p)
+            with open(p, "x") as f:
+                f.write(SERIAL + " " + time.strftime("%H:%M:%S"))
+            return True
+    except FileExistsError:
         return False
+    except OSError:
+        pass
+    return False
 
 
 def save_rec(nm, rec):
@@ -661,23 +715,29 @@ def main():
                     except OSError:
                         pass
                     continue
-                rec["tries"] = prevtries + 1
-                rec["w"] = SERIAL[-4:]
-                rec["ip"] = dev_ip()
-                rec["vpn"] = load_rot().get("host", "")
-                save_rec(nm, rec)
-                with open(RESULTS, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(rec) + "\n")
-                if rec.get("final") in ("gate_fail", "no_play_dialog", "login_fail"):
+                try:
+                    rec["tries"] = prevtries + 1
+                    rec["w"] = SERIAL[-4:]
+                    rec["ip"] = dev_ip()
+                    rec["vpn"] = load_rot().get("host", "")
+                    save_rec(nm, rec)
+                    with open(RESULTS, "a", encoding="utf-8") as f:
+                        f.write(json.dumps(rec) + "\n")
+                    if rec.get("final") in ("gate_fail", "no_play_dialog", "login_fail"):
+                        try:
+                            os.remove(os.path.join(CLAIMS, nm + ".claim"))
+                        except OSError:
+                            pass
+                    print(json.dumps(rec)[:600], flush=True)
+                    maybe_rotate(rec)
+                except Exception:
+                    # never leave the claim behind on a bookkeeping error (that leaked 53 claims on 12-18)
+                    traceback.print_exc()
                     try:
                         os.remove(os.path.join(CLAIMS, nm + ".claim"))
                     except OSError:
                         pass
-                print(json.dumps(rec)[:600], flush=True)
-                try:
-                    maybe_rotate(rec)
-                except Exception:
-                    traceback.print_exc()
+                    continue
         except Exception:
             traceback.print_exc()
             time.sleep(5)

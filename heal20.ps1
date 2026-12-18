@@ -65,4 +65,12 @@ $stAge = -1
 $sf = 'C:\px-signup\autojoin_state.json'
 if (Test-Path $sf) { $stAge = [int]((Get-Date) - (Get-Item $sf).LastWriteTime).TotalMinutes }
 
-($ts + ' dev=' + $ndev + '/20 fixed=' + ($fixed -join ',') + ' repair=' + ($repair -join ',') + ' workers=' + $w + $wact + ' pool=' + $pool + $pact + ' stAge=' + $stAge + 'm') | Out-File $LOG -Append -Encoding ascii
+# leaked-claim sweeper (worker died between claim+record) + tunnel health guard
+# (dead tunnel / exit == host IP / duplicate exits -> rotate up to 1 device through rot_one.py)
+$cc = ''
+try { $cc = (& 'C:\Program Files\Python313\python.exe' C:\px-signup\claim_clean_retry.py 2>&1 | Out-String).Trim() } catch {}
+try { & 'C:\Program Files\Python313\python.exe' C:\px-signup\ipguard.py 2>&1 | Out-Null } catch {}
+$igline = '-'
+if (Test-Path 'C:\px-signup\ipguard.txt') { $igline = (Get-Content 'C:\px-signup\ipguard.txt' -TotalCount 1) }
+
+($ts + ' dev=' + $ndev + '/20 fixed=' + ($fixed -join ',') + ' repair=' + ($repair -join ',') + ' workers=' + $w + $wact + ' pool=' + $pool + $pact + ' stAge=' + $stAge + 'm cc=' + $cc + ' ig=' + $igline) | Out-File $LOG -Append -Encoding ascii

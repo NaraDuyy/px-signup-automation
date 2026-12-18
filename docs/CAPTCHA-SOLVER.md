@@ -371,6 +371,28 @@ followed. Fixes in `autojoin.py`: `load_state()` retries 30 × 0.2 s then raises
 `autojoin_results.jsonl` (last-wins per name) — `merge_state.py` rebuilt 691 records (350 joined) after
 this loss. Also note `adb.exe` crashed 4× at 05:54:07 during the heal20 reconnect burst (harmless).
 
+**Third outage class (12-18 13:07–14:25) — stale `.claim` starvation (fixed same day):** the fleet went
+idle for ~70 min with adb healthy 20/20 and workers alive (py-spy: 15/20 in `main` `time.sleep(5)`).
+Cause: 53 `.claim` files left behind by workers that died between claim and record, for accounts still
+retry-eligible (`final` ∈ {`gate_fail`,`no_play_dialog`,`login_fail`} and `tries` < 3). `try_claim()`
+refuses any account whose `.claim` exists, so every worker starved while work was queued.
+Fixes: (a) `claim_clean_retry.py` (retry-eligible + mtime > 45 min → delete; in-flight untouched) now
+runs from `heal20` every 5 min (`cc=` field in heal20.log); (b) `try_claim()` steals claims older than
+`CLAIM_STALE` = 3600 s; (c) the bookkeeping block after `process()` is wrapped in try/except and removes
+the claim on any error; (d) `claim_flush.py` clears unfinalised claims after a planned worker restart
+(claims of `joined_world`/`auth_fail` records are kept).
+**ANR dialog:** "System UI isn't responding" (Android ANR on System UI) sits above the challenge and
+swallows the 20 s hold swipe → 6 hold attempts → `gate_fail` → another rotation. `anr_dismiss()` runs in
+the challenge-wait loop: `dumpsys window windows | grep mCurrentFocus` contains
+"Application Not Responding" → `input tap 430 484` (the "Wait" row, 1280×720). Manual sweep: `anrclear.ps1`.
+**Tunnel health guard `ipguard.py`** (called from `heal20`, log field `ig=`): reads `dev_ip()` for all 20,
+flags `dead` (empty), `host` (exit == `host_ip()`) and `dup` (two emulators on one exit), and rotates up
+to 1 flagged emulator per tick via `rot_one.py`. `host_ip()` is no longer cached — the host uplink is a
+dynamic residential IP (it changed 171.237.57.5 → 171.224.189.116 on 12-18, which made 5 emulators whose
+tunnels had dropped all exit on the host IP and look like "duplicates"). `rotate_vpn()` now skips a
+candidate whose IP is the host IP or already in `used_ips()` (from the other 19 `vpn/rot_*.json`), and
+uses `used_ips()` instead of 19 `dev_ip()` calls for the collision check.
+
 ## Do not
 
 - Do not `adb reboot`; do not `ldconsole modify` (it strips `basicSettings.adbDebug`).
