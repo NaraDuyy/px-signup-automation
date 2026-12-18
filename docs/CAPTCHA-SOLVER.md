@@ -360,6 +360,17 @@ App-level crashes seen in the Application log: `adb.exe` faulting in `ucrtbase.d
 `libOpenglRender.dll`/`dnplycore.dll` (mostly 12-14/15; one `Ld9BoxHeadless` KERNELBASE crash at 22:02:40
 on 12-17 — same minute as the adb serial loss).
 
+**Second ledger loss (05:51 reboot, fixed ~10:15) — the concurrency race:** even with atomic save the
+ledger went 691 → 51 again after the 05:29:04 unexpected shutdown (boot 05:51:05). Cause: `load_state()`
+used to return `{}` on ANY exception — worker logs show `PermissionError: [WinError 5] Access is denied:
+…autojoin_state.json.tmp -> …autojoin_state.json` (w11, w17, w2) when a reader is mid-read during
+another worker's `os.replace` — so one worker's `save_rec` wrote a one-record ledger and everyone
+followed. Fixes in `autojoin.py`: `load_state()` retries 30 × 0.2 s then raises (never `{}`);
+`save_state()` writes a per-PID `.tmp` and retries `os.replace` 50 × 0.2 s; `save_rec()` steals a stale
+(> 120 s) `.lock` and raises when the lock stays busy. The ledger is rebuildable from the append-only
+`autojoin_results.jsonl` (last-wins per name) — `merge_state.py` rebuilt 691 records (350 joined) after
+this loss. Also note `adb.exe` crashed 4× at 05:54:07 during the heal20 reconnect burst (harmless).
+
 ## Do not
 
 - Do not `adb reboot`; do not `ldconsole modify` (it strips `basicSettings.adbDebug`).

@@ -544,17 +544,32 @@ def process(name, raw):
 
 
 def load_state():
-    try:
-        return json.load(open(STATE, encoding="utf-8"))
-    except Exception:
-        return {}
+    last = None
+    for _ in range(30):
+        try:
+            with open(STATE, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return {}
+        except Exception as e:  # a writer is swapping the file right now - retry, never return {}
+            last = e
+            time.sleep(0.2)
+    raise RuntimeError("state unreadable: %r" % (last,))
 
 
 def save_state(s):
-    tmp = STATE + ".tmp"
+    tmp = "%s.%d.tmp" % (STATE, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1)
-    os.replace(tmp, STATE)
+    last = None
+    for _ in range(50):
+        try:
+            os.replace(tmp, STATE)
+            return
+        except Exception as e:  # WinError 5 while another worker is mid-read of STATE
+            last = e
+            time.sleep(0.2)
+    raise RuntimeError("state replace failed: %r" % (last,))
 
 
 def read_creds():
@@ -590,13 +605,23 @@ def try_claim(nm):
 
 def save_rec(nm, rec):
     lp = STATE + ".lock"
+    got = False
     for _ in range(100):
         try:
             fd = os.open(lp, os.O_CREAT | os.O_EXCL)
             os.close(fd)
+            got = True
             break
         except FileExistsError:
+            try:  # lock left behind by a crashed worker - steal after 120 s
+                if time.time() - os.path.getmtime(lp) > 120:
+                    os.remove(lp)
+                    continue
+            except OSError:
+                pass
             time.sleep(0.1)
+    if not got:
+        raise RuntimeError("state lock busy")
     try:
         st = load_state()
         st[nm] = rec
