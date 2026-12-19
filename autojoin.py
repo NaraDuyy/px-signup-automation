@@ -705,6 +705,21 @@ def main():
             for nm, raw, prevtries in todo:
                 if not try_claim(nm):
                     continue
+                # tunnel guard: never solve over a dead tunnel or the host uplink (the worker owns the
+                # device right now, so its own rotation does not collide with anything else)
+                try:
+                    ip0 = dev_ip()
+                    if not ip0 or ip0 == host_ip():
+                        print("tunnel guard: ip=%r -> rotate" % ip0, flush=True)
+                        if not rotate_vpn("tunnel-guard"):
+                            try:
+                                os.remove(os.path.join(CLAIMS, nm + ".claim"))
+                            except OSError:
+                                pass
+                            time.sleep(60)
+                            break  # don't burn the whole todo on a broken tunnel; next pass retries
+                except Exception:
+                    traceback.print_exc()
                 print("processing", nm, SERIAL, flush=True)
                 try:
                     rec = process(nm, raw)

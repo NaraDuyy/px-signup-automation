@@ -391,7 +391,25 @@ to 1 flagged emulator per tick via `rot_one.py`. `host_ip()` is no longer cached
 dynamic residential IP (it changed 171.237.57.5 → 171.224.189.116 on 12-18, which made 5 emulators whose
 tunnels had dropped all exit on the host IP and look like "duplicates"). `rotate_vpn()` now skips a
 candidate whose IP is the host IP or already in `used_ips()` (from the other 19 `vpn/rot_*.json`), and
-uses `used_ips()` instead of 19 `dev_ip()` calls for the collision check.
+uses `used_ips()` instead of 19 `dev_ip()` calls for the collision check. `ipguard` now skips
+`busy_serials()` (claim mtime < 20 min, serial read from the claim body) and the worker itself has a
+tunnel guard before every `process()`: `dev_ip()` empty or == `host_ip()` → `rotate_vpn("tunnel-guard")`
+(log line `tunnel guard: ip=… -> rotate`), and the claim is dropped if the rotation fails.
+
+**Fourth outage class (12-19 04:31–14:57) — state zero-filled by the host reset (fixed same day):**
+the host hard-reset again at 04:31:12 (event 6008; boot 05:05:59, the 7th unexpected reset since 12-13)
+and `autojoin_state.json` came back as 403,792 NUL bytes. Every worker then died at startup:
+`RuntimeError: state unreadable: JSONDecodeError('Expecting value: line 1 column 1 (char 0)')` at
+`autojoin.py:695 -> load_state()` — while `heal20` kept re-running `startw10` (throttled 10 min) and
+printing `workers=20` (they were alive for ~1 s), and `claim_clean_retry.py` crashed on the same file
+(`cc=` empty; claims piled up to 934). Nothing wrote a record for 10 h (`stAge=593m` was printed every
+tick but nothing acted on it). Recovery: `autojoin_results.jsonl` was intact (3448 records, 0 bad lines
+→ 1018 accounts last-wins: joined 587, auth_fail 351, gate_fail 43, login_fail 18, no_play 19) →
+`rebuild_state.py` rewrote the state → `claim_flush.py` (flushed 13, kept 947) → `schtasks /run /tn
+startw10`. Guard added: `state_guard.py` runs from `heal20` every tick (`sg=` field in heal20.log):
+`json.load` of the state fails → rebuild from `autojoin_results.jsonl` (`STATE rebuilt N`) else
+`STATE ok`. Also the 12-19 reboot left 12/20 tunnels dead or on the host IP (host IP now
+27.66.74.58) — the worker tunnel guards and `ipguard` rotated them back up over the next ticks.
 
 ## Do not
 

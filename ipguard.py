@@ -22,6 +22,27 @@ LOG = os.path.join(BASE, "ipguard.log")
 MAXROT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("IPGUARD_MAXROT", "1") or 0)
 
 
+def busy_serials():
+    """Serials mid-account right now (fresh claim with that serial in its content) - leave them alone:
+    the worker's own tunnel guard rotates on its schedule, and a UI rotation would collide with its taps."""
+    busy = set()
+    try:
+        now = time.time()
+        for fn in os.listdir(os.path.join(BASE, "claims")):
+            if not fn.endswith(".claim"):
+                continue
+            p = os.path.join(BASE, "claims", fn)
+            try:
+                if now - os.path.getmtime(p) < 1200:
+                    with open(p, encoding="utf-8", errors="ignore") as fh:
+                        busy.add(fh.read().split()[0])
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return busy
+
+
 def main():
     t0 = time.time()
     ips = {s: aj.dev_ip(s) for s in aj.SERIALS}
@@ -40,6 +61,7 @@ def main():
         if len(ss) > 1:
             for s in ss[1:]:
                 bad.append((s, "dup"))
+    busy = busy_serials()
     head = "%s ok=%d/%d host=%s bad=%s" % (
         time.strftime("%H:%M:%S"), len(ips) - len(bad), len(ips), hi,
         ",".join("%s:%s" % (s[-4:], w) for s, w in bad) or "-")
@@ -48,6 +70,9 @@ def main():
     for s, why in bad:
         if rot >= MAXROT:
             break
+        if s in busy:
+            lines.append("skip %s (%s): busy" % (s[-4:], why))
+            continue
         rot += 1
         try:
             r = subprocess.run([sys.executable, os.path.join(BASE, "rot_one.py"), s],
