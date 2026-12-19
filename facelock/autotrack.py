@@ -302,11 +302,14 @@ def main():
         crop = im.crop(PREVIEW_BOX).convert('L')
         if prev is not None:
             d = ImageStat.Stat(ImageChops.difference(crop, prev)).mean[0]
-            if d < 0.05:
+            st = ImageStat.Stat(crop).stddev[0]
+            # a stalled camera is a SOLID fill (std ~3), not merely a still frame:
+            # the "hold" poses are intentionally motionless and must not restart the emulator
+            if d < 0.05 and st < 8.0:
                 frozen_since = frozen_since or time.time()
                 if time.time() - frozen_since > FROZEN_AFTER:
-                    logline(a.log, 'watchdog: preview frozen %.0fs -> restarting emulator'
-                            % (time.time() - frozen_since))
+                    logline(a.log, 'watchdog: preview frozen %.0fs (std %.1f) -> restarting emulator'
+                            % (time.time() - frozen_since, st))
                     restart_ldplayer(a.uid)
                     frozen_since = None
                     prev = None
