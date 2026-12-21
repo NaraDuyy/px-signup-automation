@@ -160,6 +160,31 @@ our model and ported what was missing:
 Re-run after the port: 2 windows × 5 attempts, 10 proxies → **10/10 submit → 403 captchav2**
 (62–80 s/attempt). Behaviour layer is now PlayGround-grade; the block is not mouse/typing shape.
 
+## PlayGround (Emberwake) as the behaviour gate — 2026-12-22
+
+Read-only use: the PlayGround tree is never written; the server runs from it with
+`DATA_DIR=<scratch>/emberdata` and `ADMIN_TOKEN=...`, so its DB/secrets live outside the project.
+
+- start: `cd PlayGround && DATA_DIR=... ADMIN_TOKEN=emberwake-local-admin-token node server.js` → http://127.0.0.1:3000
+- driver: `host_organic/ember_signup.py` (host copy in `rbxwv2/`) — Chrome 1280×900 with
+  `--disable-blink-features=AutomationControlled`, page loaded, 1.2–2.2 s read, 1–2 wander glides,
+  click username (0.22–0.78 of box) + `type_human(p_typo=0.08)`, click password +
+  `type_human(style=password)`, Tab ×2 → month "may" → Tab day "14" → Tab year "1996" (select
+  typeahead), click male label, click `#submit`; waits for `#welcome` unhidden.
+- verdict read from the local DB / admin API (`/admin/login` token → `/admin/api/attempts`,
+  `/admin/api/attempt?id=`) and direct sqlite `attempts` table.
+
+Result (two runs, 2026-12-22 01:48 local):
+
+| id | user | outcome | verdict | score | reasons |
+|---|---|---|---|---|---|
+| a2323d41 | Lingormor | created | **human** | 0 | 1 — `origin_start` "Pointer started at 0,0" (w=10, soft) |
+| 004ec9d5 | Thorduniskbr | created | **human** | 0 | 0 |
+
+`origin_start` fixed by seeding the pointer at a random mid-page position before the first glide
+(the CDP pointer otherwise begins at 0,0). Both attempts: `created`, verdict **human**, score 0.
+So the `human_input`/`cdp_input` model passes Emberwake's detector with a zero score.
+
 ## Files → `host_organic/`
 
 | file | what |
