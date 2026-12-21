@@ -109,10 +109,36 @@ submit click; every one of them got the PX "Verify you're human" dialog. 4 lande
   Sign Up ~657 in the 1264×811 viewport).
 - **PX dialog**: 4–12 s press-and-hold clicks did not clear it (organic13). No hold/solve attempt is
   made by `auto_signup.py` — it marks `captcha` and moves on.
-- **VM / WebView2 replay not done** (CDP 9225 verified working in `wv2-1`; inner width 604 px so
-  coordinates must be re-measured).
+- **VM / WebView2 replay**: done on 2026-12-22 as an automatic 2-window loop (see next section).
 - `DIRECT=1` reaching the wizard proves the navigation shortcut works; it did not change the submit
   outcome (PX dialog on every exit tried).
+
+## VM automatic loop — `host_organic/wv2_auto.py` (2026-12-22)
+
+Runs inside the `wv2-1` VirtualBox guest (interactive session, scheduled task `wv2auto`
+→ `Z:\pw\run_wv2auto.bat`) and drives **two WebView2 host windows** in parallel
+(`C:\Users\ADMIN\wv2_1` CDP 9225 seed 1, `wv2_2` CDP 9226 seed 2) with real CDP `Input.*`
+events from the same `human_input` model (`cdp_input.CDPInput`).
+
+- live copy in the VM: `Z:\pw\wv2_auto.py` (shared folder → `C:\VMs\WV2\stage\pw\wv2_auto.py`)
+- proxy list: `Z:\pw\proxies_wv2.txt` (10 lines `host:port:user:pass`, never committed)
+- guest firewall was widened to all 10 proxies (`fwall.bat`, UAC prompt accepted with Tab → Enter)
+- per attempt: fresh profile `C:\Users\ADMIN\wv2prof\w<worker>a<n>`,
+  `WV2_PROXY=user:pass@host:port`, `WV2_START_URL=https://www.roblox.com/createaccount`;
+  host killed with `taskkill /PID <pid> /T /F`, profile deleted
+- two layouts are served **randomly** at `/createaccount` and both are handled:
+  - **wizard** (v2): `button[aria-label=Month|Day|Year]` comboboxes → mouse click → ArrowDown until
+    `[data-highlighted]` text matches → Enter; username click+type; Male click; Continue →
+    password step (`input[type=password]` visible) → type → Add password
+  - **classic** (`SIGN UP AND START HAVING FUN!`): click a blank spot → Tab → `#MonthDropdown` /
+    `#DayDropdown` / `#YearDropdown` → ArrowDown on the native selects; Tab → username, password;
+    click `#MaleButton`, then enabled `#signup-button`
+- outcome from page text + CDP `Network` domain (`auth.roblox.com/v2/signup` status and
+  `rblx-challenge-type`), screenshot + JSONL in `Z:\logs\wv2auto\*.png` / `Z:\logs\wv2_auto.jsonl`
+- first 2-window run (10 proxies, 1 attempt each, 57–74 s/attempt, `--workers 2 --attempts 5`):
+  **10/10 reached submit → all 10 got `403` on `auth.roblox.com/v2/signup` (`rblx-challenge-type:
+  captchav2`) and the PX "Verify you're human / Hold the button" dialog**; users API: `{"data":[]}`
+  (0 accounts). The two layouts behave identically (may be A/B per fresh profile).
 
 ## Files → `host_organic/`
 
@@ -126,6 +152,7 @@ submit click; every one of them got the PX "Verify you're human" dialog. 4 lande
 | `human_signup2.py` | one-shot wizard run (`organic10`) |
 | `cdp_input.py` | CDP `Input.*` transport incl. `type_human` (focus-free) |
 | `auto_signup.py` | automatic 10-proxy CDP sweep (+ `DIRECT=1` instant mode) |
+| `wv2_auto.py` | **VM** automatic loop: 2 WebView2 windows, 10 proxies, wizard + classic |
 | `hitest_run.py`, `hitest_cdp.py`, `hitest_stats.py` | keystroke-telemetry harness and statistics |
 
 Passwords were removed from the repo copy (`PASSWORD = os.environ.get("RBX_PASSWORD", "")`).
