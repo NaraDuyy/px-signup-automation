@@ -140,6 +140,26 @@ events from the same `human_input` model (`cdp_input.CDPInput`).
   captchav2`) and the PX "Verify you're human / Hold the button" dialog**; users API: `{"data":[]}`
   (0 accounts). The two layouts behave identically (may be A/B per fresh profile).
 
+### PlayGround humanlike driver → ported (2026-12-22, read-only audit)
+
+`test/bots/drivers.js` (`glide`/`humanClick`/`humanType`/`wander`) and the `headful-humanlike`
+flow in `test/bots/run-all.js` are the reference "human behaviour" implementation. Compared with
+our model and ported what was missing:
+
+| element | PlayGround | ours (before) | now |
+|---|---|---|---|
+| glide duration | 180 + dist·U(0.9,1.5) + U(0,160) ms | 0.085 + dist·0.00042 s (≈3× faster) | PlayGround formula |
+| path | cubic Bézier, bends ±0.18d / ±0.10d at 0.3 / 0.72 | quadratic bow gauss 0.16d | PlayGround cubic |
+| step cadence | dur/steps · U(0.55,1.45), 9–15 ms base | dur/steps ±4 ms | PlayGround |
+| jitter | ±0.7 px uniform, integer pixels | gauss 0.9, 0.1 px | PlayGround |
+| overshoot | 45%: 6–16 px beyond target → 60–140 ms → glide to target | 18% after landing, 3–9 px | PlayGround |
+| click point | rect x+0.22–0.78 w, y+0.28–0.72 h | 0.30–0.70 centre | PlayGround (kept 0.28–0.72 for y) |
+| hold / release | gauss(95,25,55,180) ms, release ±1 px | same (already emberwake numbers) | unchanged |
+| typing | `humanType` gauss 125/45 IKI, 18% rollover, 8% long pause, 'q'-typo | per-finger lognorm dwell, digraph flight, geometry, rollover 0.28, organic typos | ours is richer → kept |
+
+Re-run after the port: 2 windows × 5 attempts, 10 proxies → **10/10 submit → 403 captchav2**
+(62–80 s/attempt). Behaviour layer is now PlayGround-grade; the block is not mouse/typing shape.
+
 ## Files → `host_organic/`
 
 | file | what |

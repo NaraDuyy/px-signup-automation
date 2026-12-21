@@ -187,50 +187,40 @@ class CDPInput:
                       x=float(x), y=float(y), button="none", buttons=0)
 
     def move_to(self, tx, ty, dur=None, curve=True):
+        """PlayGround humanlike glide (test/bots/drivers.js): min-jerk cubic
+        Bezier with two bend control points, integer pixels, duration grows
+        with distance (180 ms + 0.9-1.5 ms/px + 0-160 ms)."""
+        tx, ty = int(round(tx)), int(round(ty))
         sx, sy = self.px, self.py
-        dist = math.hypot(tx - sx, ty - sy)
+        dx, dy = tx - sx, ty - sy
+        dist = math.hypot(dx, dy)
         if dist < 2:
             self.px, self.py = tx, ty
             return
         if dur is None:
-            dur = min(0.95, max(0.16, 0.085 + dist * 0.00042)) * random.uniform(0.85, 1.18)
-        mx, my = (sx + tx) / 2.0, (sy + ty) / 2.0
-        if curve and dist > 40:
-            bow = random.gauss(0, dist * 0.16)
-            bow = max(-0.28 * dist, min(0.28 * dist, bow))
-            nx_, ny_ = -(ty - sy) / dist, (tx - sx) / dist
-            cx_, cy_ = mx + nx_ * bow, my + ny_ * bow
-        else:
-            cx_, cy_ = mx, my
-        steps = max(10, int(dur / 0.012))
-        prev = None
+            dur = (180.0 + dist * random.uniform(0.9, 1.5) + random.uniform(0, 160)) / 1000.0
+        steps = max(6, int(round(dur / (random.uniform(9.0, 15.0) / 1000.0))))
+        nx, ny = -dy / dist, dx / dist
+        b1 = random.uniform(-0.18, 0.18) * dist
+        b2 = random.uniform(-0.10, 0.10) * dist
+        c1x, c1y = sx + dx * 0.3 + nx * b1, sy + dy * 0.3 + ny * b1
+        c2x, c2y = sx + dx * 0.72 + nx * b2, sy + dy * 0.72 + ny * b2
         for i in range(1, steps + 1):
-            s = i / float(steps)
-            e = s * s * s * (10 - 15 * s + 6 * s * s)
-            bx = (1 - e) ** 2 * sx + 2 * (1 - e) * e * cx_ + e * e * tx
-            by = (1 - e) ** 2 * sy + 2 * (1 - e) * e * cy_ + e * e * ty
-            jx = bx + random.gauss(0, 0.9 if i < steps else 0)
-            jy = by + random.gauss(0, 0.9 if i < steps else 0)
-            px, py = round(jx, 1), round(jy, 1)
-            if (px, py) != prev:
-                self._mm(px, py)
-                prev = (px, py)
-                self.px, self.py = px, py
-            time.sleep(max(0.0, dur / steps + random.uniform(-0.003, 0.004)))
-        if random.random() < 0.18 and dist > 80:
-            dxn, dyn = (tx - sx) / dist, (ty - sy) / dist
-            ox = tx + dxn * random.uniform(3, 9)
-            oy = ty + dyn * random.uniform(3, 9)
-            self._mm(ox, oy)
-            self.px, self.py = ox, oy
-            time.sleep(random.uniform(0.05, 0.12))
-        self._mm(tx, ty)
+            t = i / float(steps)
+            e = 10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5
+            u = 1.0 - e
+            x = u ** 3 * sx + 3 * u * u * e * c1x + 3 * u * e * e * c2x + e ** 3 * tx
+            y = u ** 3 * sy + 3 * u * u * e * c1y + 3 * u * e * e * c2y + e ** 3 * ty
+            if i < steps:
+                x += random.uniform(-0.7, 0.7)
+                y += random.uniform(-0.7, 0.7)
+            xi, yi = int(round(x)), int(round(y))
+            if (xi, yi) != (self.px, self.py):
+                self._mm(xi, yi)
+                self.px, self.py = xi, yi
+            time.sleep((dur / steps) * random.uniform(0.55, 1.45))
         self.px, self.py = tx, ty
-        for _ in range(random.randint(1, 3)):
-            self._mm(tx + random.randint(-2, 2), ty + random.randint(-2, 2))
-            time.sleep(random.uniform(0.012, 0.035))
         self._mm(tx, ty)
-        self.px, self.py = tx, ty
         time.sleep(random.uniform(0.06, 0.15))
 
     def click_at(self, x, y):

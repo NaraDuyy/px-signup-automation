@@ -23,6 +23,7 @@ Each worker owns one WebView2 host window (CDP 9225 / 9226, fingerprint seed
 """
 import argparse
 import json
+import math
 import os
 import random
 import shutil
@@ -218,8 +219,15 @@ def scroll_into_view(ci, el_id, tries=16):
 
 
 def human_click(ci, x, y):
-    """Click with the emberwake human numbers: hover settle, gauss hold,
-    +-1px release move."""
+    """Click with the PlayGround humanlike numbers: 45% overshoot + correct,
+    hover settle, gauss hold, +-1px release move."""
+    dxn = x - ci.px
+    dyn = y - ci.py
+    d = math.hypot(dxn, dyn) or 1.0
+    if random.random() < 0.45 and d > 20:
+        over = random.uniform(6, 16)
+        ci.move_to(x + dxn / d * over, y + dyn / d * over)
+        time.sleep(random.uniform(0.06, 0.14))
     ci.move_to(x, y)
     time.sleep(random.uniform(0.09, 0.26))
     hold = max(0.055, min(0.18, random.gauss(0.095, 0.025)))
@@ -243,8 +251,8 @@ def click_el(ci, el_id, scroll=True):
     r = rect(ci, el_id)
     if not r:
         return False
-    x = r["x"] + r["w"] * random.uniform(0.30, 0.70)
-    y = r["y"] + r["h"] * random.uniform(0.30, 0.70)
+    x = r["x"] + r["w"] * random.uniform(0.22, 0.78)
+    y = r["y"] + r["h"] * random.uniform(0.28, 0.72)
     human_click(ci, x, y)
     return True
 
@@ -440,8 +448,8 @@ def _click_expr(ci, el_expr, scroll=True):
     r = _rect_of(ci, el_expr)
     if not r:
         return False
-    human_click(ci, r["x"] + r["w"] * random.uniform(0.30, 0.70),
-                r["y"] + r["h"] * random.uniform(0.30, 0.70))
+    human_click(ci, r["x"] + r["w"] * random.uniform(0.22, 0.78),
+                r["y"] + r["h"] * random.uniform(0.28, 0.72))
     return True
 
 
@@ -467,8 +475,8 @@ def wiz_pick(ci, label, want, tag=""):
     r = _rect_of(ci, eb)
     if not r:
         return False
-    human_click(ci, r["x"] + r["w"] * random.uniform(0.30, 0.70),
-                r["y"] + r["h"] * random.uniform(0.30, 0.70))
+    human_click(ci, r["x"] + r["w"] * random.uniform(0.22, 0.78),
+                r["y"] + r["h"] * random.uniform(0.28, 0.72))
     time.sleep(random.uniform(0.8, 1.3))
     hl = (ci.cdp.ev(HL_JS) or "").strip()
     n = 0
