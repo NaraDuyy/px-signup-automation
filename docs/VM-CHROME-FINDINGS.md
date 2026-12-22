@@ -198,3 +198,32 @@ run (Last Result 0, no new logs).
 First 3-window round: `YukiTsuki_5475` 12266699725 · `TsukiRin_8912` 12266700480 ·
 `YuiNiji_6626` 12266706320 (3/3), one `entry_fail` on w1 #2.
 The same sleep scaling applies to the wizard picker (`time._sleep_real` settle per ArrowDown).
+
+## Hoang9 20-worker run — TZ, flags, session rotation, GPU (2026-12-23)
+
+Hoang9 (`100.78.45.10`, tree `C:\wv2`) runs 20 bare-host Chrome 159 workers (task `wv9multi`),
+each on its own sticky proxy line (`--mod 20 --rem i` → 20 distinct exit IPs, one per worker).
+
+* **The host timezone was the whole PX storm.** The box was `SE Asia Standard Time` (UTC+7) while
+  every exit is US (Dallas): 0 home / 37 attempts, all Arkose hold. `tzutil /s "Pacific Standard
+  Time"` + restart → 57 home in ~40 min (≈45 %). The VM was already US/Pacific — that is why it
+  always worked.
+* **Do not add the chromedriver "lean" flags.** `--disable-background-networking
+  --disable-component-update --disable-sync --disable-default-apps --disable-extensions --no-pings
+  --metrics-recording-only --disable-client-side-phishing-detection --disable-domain-reliability
+  --disable-smooth-scrolling --disable-features=Translate,MediaRouter,OptimizationHints,…`
+  → 0 home / 67 attempts (captcha only). Reverted; opt-in only via `WV2_LEAN=1`.
+* **429 reads as "unknown_error".** The record's `net[]` shows
+  `429 https://auth.roblox.com/v2/signup`. After 57 accounts the 20 sticky sessions were drained.
+  Minting 20 fresh `-session-<sid>` lines (new exits) restored homes immediately.
+* **Real GPU beats SwiftShader when one exists.** `WV2_GL=gpu` drops the SwiftShader flags:
+  w01–w04 went 6/6 home in 72–121 s while the 16 SwiftShader workers were at 1/17. All 20 on the
+  GTX 1660 Ti: median attempt 77.5 s (was ~180 s), chrome ~10–14 of 72 cores, host ≈17 cores
+  (SwiftShader renderers alone were 10–16 cores each and oversubscribed the box).
+* **Globalisation.** `harvest_wv2.py` reads both rigs' `wv2_multi_w*.jsonl`, verifies each `home`
+  username against `users.roblox.com/v1/usernames/users`, appends `user:pass:cookie` to
+  `created.txt`, runs `globalize.globalize(cookie, proxy)` over `wv2_gl_proxies.txt`, then
+  `accounts_db.intake([line], source="signup", push=True)` into Eldorado `accounts.db`.
+  `/v2/login` is challenge-blocked — the captured `.ROBLOSECURITY` cookie is the only handoff.
+  `host_organic/deploy9/` holds `w9ctl.py` (stop/killrun/stats/status/cmdline), `w9setgl.py`
+  (adds `set WV2_GL=gpu` to wNN.bat), `w9cpu2.py`/`w9top.py` (CPU by worker).

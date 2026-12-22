@@ -40,7 +40,20 @@ user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 user32.EnumWindows.argtypes = [ENUMPROC, wintypes.LPARAM]
 
 CFT = os.environ.get("WV2_CHROME") or r"C:\Users\ADMIN\AppData\Local\ms-playwright\chromium-1260\chrome-win64\chrome.exe"
-EXTRA_FLAGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+_GL = os.environ.get("WV2_GL", "").strip().lower()
+_GL_FLAGS = [] if _GL in ("gpu", "hw", "d3d11") else ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+_LEAN_FLAGS = [
+    "--disable-background-networking", "--disable-component-update",
+    "--disable-sync", "--disable-default-apps", "--disable-extensions",
+    "--no-pings", "--metrics-recording-only",
+    "--disable-client-side-phishing-detection", "--disable-domain-reliability",
+    "--disable-smooth-scrolling",
+    "--disable-features=Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication",
+]
+# NOTE: the lean set is Selenium/chromedriver's default arg list - PX flags it (0/67 homes on
+# 2026-12-23 01:27 after adding it).  Off by default; only WV2_LEAN=1 turns it on.
+_LEAN = os.environ.get("WV2_LEAN", "0").strip() == "1"
+EXTRA_FLAGS = _GL_FLAGS + ["--webrtc-ip-handling-policy=disable_non_proxied_udp"] + (_LEAN_FLAGS if _LEAN else [])
 PROF_ROOT = r"C:\Users\ADMIN\vmc"
 CDP_PORT = 9225
 RELAY_PORT = 8913
