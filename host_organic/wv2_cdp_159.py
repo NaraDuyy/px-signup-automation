@@ -34,6 +34,27 @@ LAUNCH = "https://www.roblox.com/"
 WIN_W, WIN_H = 1280, 900
 
 
+SUBMIT_EXPRS = (
+    "document.getElementById('signup-button')",
+    "([...document.querySelectorAll('button')].find(b=>/add password/i.test(b.textContent||'')&&!b.disabled))",
+    "([...document.querySelectorAll('button')].find(b=>/^(sign up|create account|continue)$/i.test((b.textContent||'').trim())&&!b.disabled))",
+)
+
+
+def resubmit(ci, tag):
+    for ex in SUBMIT_EXPRS:
+        try:
+            r = A._rect_of(ci, ex)
+        except Exception:
+            continue
+        if not r or r.get("disabled") or r["w"] < 4:
+            continue
+        if A._click_expr(ci, ex):
+            log(tag, "resubmit click via %s" % ex[:70])
+            return True
+    return False
+
+
 def attempt(idx, pi, proxies):
     tag = "cdp%d" % idx
     prx = proxies[pi]
@@ -102,7 +123,10 @@ def attempt(idx, pi, proxies):
             rest = random.uniform(60.0, 120.0)
             log(tag, "unknown_error -> rest %.0f s, press submit again (try %d)" % (rest, tries))
             time.sleep(rest)
-            break
+            if not resubmit(ci, tag):
+                log(tag, "resubmit: no enabled submit button found")
+                break
+            res = A.await_result(ci, 60) or {}
         res["tries"] = tries
         rec.update(res)
         try:

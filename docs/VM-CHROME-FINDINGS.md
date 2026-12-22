@@ -63,3 +63,23 @@ A normal Chrome 159 installed in the VM passes with both input transports.
 | `wv2_cdp_159.py` | same journey driven by CDP input (`Input.dispatch*`) on Chrome 159 in the VM |
 | `host_os_run.py` | host control harness (host Chrome 159 + relay 8916); `HOST_SW=1` adds swiftshader flags |
 | `fp_probe.js`, `hostfp.py` | JS fingerprint probe + host capture (UA-CH, WebGL, screen, etc.) |
+
+## 10-attempt CDP sweep in the VM (2026-12-22)
+
+`wv2_cdp_159.py --attempts 10 --first-proxy 2` — Chrome 159, organic entry, CDP input, one proxy per attempt:
+
+| # | proxy | user | layout | outcome | time |
+|---|---|---|---|---|---|
+| 1 | #3 `206.125.175.46` | TsukiNeko_3011 | — | `entry_fail` (no Sign In button) | 82.9 s |
+| 2 | #4 `89.106.0.143` | KenHina_8887 | classic | **account** `12262719850` | 160.1 s |
+| 3 | #5 `172.111.171.200` | KenNiji_3273 | wizard | **account** `12262741778` | 177.9 s |
+| 4 | #6 `200.229.24.143` | YuiMori_704 | wizard | **account** `12262731678` | 198.6 s |
+| 5 | #7 `200.229.24.253` | YuiHoshi_7868 | classic | **account** `12262759061` | 166.6 s |
+| 6 | #8 `166.0.152.64` | IroHina_9277 | classic | **account** `12262785314` | 153.4 s |
+| 7 | #9 `199.7.142.114` | EmiHoshi_2589 | wizard | `captcha` (PX) | 189.9 s |
+| 8 | #10 `166.0.152.8` | MikaHina_8178 | wizard | cut off — host rebooted mid-attempt | — |
+| 9–10 | #1, #2 | — | — | not run — all 10 proxies stopped answering after the reboot (connect timeout/refused, also from the host) | — |
+
+**5 accounts / 7 completed attempts (71 %)**, all users-API verified. Both layouts succeed; the one
+PX hit is a single wizard attempt (`/v2/captcha`). Sweep incomplete: the 3 remaining proxies need a
+fresh lease.
