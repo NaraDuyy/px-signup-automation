@@ -202,3 +202,22 @@ So the `human_input`/`cdp_input` model passes Emberwake's detector with a zero s
 
 Passwords were removed from the repo copy (`PASSWORD = os.environ.get("RBX_PASSWORD", "")`).
 `proxies_wv2.txt` (proxy line 10 = the successful exit) is **not** in the repo.
+
+## VM browser build — the missing variable (2026-12-22)
+
+→ full write-up: `docs/VM-CHROME-FINDINGS.md`.
+
+VM runs were PX on WebView2 and on Chrome-for-Testing 161 alike (OS and CDP); the host's normal
+**Google Chrome 159** copied into the VM (`C:\Users\ADMIN\gc159`) then created accounts with **both**
+OS input (`IroRin_1737`) and CDP input (`AkiSakura_7085`). Requirements: a real Chrome build
+(not WebView2, not CfT — UA-CH brands / infobar) **and** the organic entry (home → 45–70 s dwell →
+Sign in → Create one); the `/createaccount` deep link gets PX even on the host. VM launchers add
+`--use-angle=swiftshader --enable-unsafe-swiftshader` (VM has no working GPU; not the discriminator,
+host controls with the same flags still make accounts).
+
+| file | what |
+|---|---|
+| `wv2_os_cft.py` | VM OS-level loop: organic entry (`WV2_ORGANIC=1`), swiftshader `EXTRA_FLAGS`, `WV2_CHROME` override, layout-aware journey, stable-form wait 3.5 s, post-render recalibrate |
+| `wv2_cdp_159.py` | same journey on CDP input (`Input.dispatch*`) with Chrome 159 in the VM |
+| `host_os_run.py` | host control harness (host Chrome 159 + relay 8916); `HOST_SW=1` adds swiftshader flags |
+| `fp_probe.js`, `hostfp.py` | JS fingerprint probe + host capture (UA-CH, WebGL, screen, …) |
