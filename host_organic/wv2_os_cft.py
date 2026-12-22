@@ -153,7 +153,7 @@ def ensure_rendered(ci, tag, tries=4):
     for k in range(tries):
         t0 = time.time()
         ok = False
-        while time.time() - t0 < 14:
+        while time.time() - t0 < float(os.environ.get("WV2_RENDER_WAIT", "14")):
             p = _state(ci).split("#")
             if len(p) == 2 and p[0] == "complete" and p[1].isdigit() and int(p[1]) > 150:
                 ok = True
@@ -211,7 +211,7 @@ ORGANIC = os.environ.get("WV2_ORGANIC") == "1"
 LAUNCH_URL = "https://www.roblox.com/" if ORGANIC else START_URL
 
 SIGNIN_JS = ("(()=>{const es=[...document.querySelectorAll('a,button')];"
-             "return es.find(x=>/^sign\\s*in$/i.test((x.innerText||'').trim())"
+             "return es.find(x=>/^(sign\\s*in|log\\s*in)$/i.test((x.innerText||'').trim())"
              "&&x.offsetWidth>0)||null;})()")
 CREATEONE_JS = ("(()=>{const es=[...document.querySelectorAll('a,button')];"
                 "return es.find(x=>/create one|sign up/i.test((x.innerText||'').trim())"
@@ -247,8 +247,12 @@ def organic_entry(ci, tag):
         elif r > 0.96:
             time.sleep(random.uniform(1.5, 3.0))
     log(tag, "home dwell %.0fs" % (time.time() - t0))
-    if not _click_retry(ci, SIGNIN_JS, 12.0):
-        log(tag, "no Sign In button")
+    if not _click_retry(ci, SIGNIN_JS, float(os.environ.get("WV2_SIGNIN_WAIT", "12"))):
+        try:
+            dbg = ci.cdp.ev("JSON.stringify({u:location.href,n:(document.body?document.body.innerText:'').split(String.fromCharCode(10)).join(' | ').slice(0,260),l:document.body?document.body.innerHTML.length:0})")
+        except Exception as e:
+            dbg = "ERR %s" % e
+        log(tag, "no Sign In button :: %s" % dbg)
         return False
     t0 = time.time()
     ok = False
@@ -264,7 +268,7 @@ def organic_entry(ci, tag):
     if not ok:
         return False
     time.sleep(random.uniform(1.0, 2.5))
-    if not _click_retry(ci, CREATEONE_JS, 10.0):
+    if not _click_retry(ci, CREATEONE_JS, float(os.environ.get("WV2_CREATEONE_WAIT", "10"))):
         log(tag, "no Create one link")
         return False
     t0 = time.time()

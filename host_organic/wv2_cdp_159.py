@@ -32,13 +32,14 @@ from wv2_auto import (LOG_DIR, make_identity, wait_port, free_port,  # noqa: E40
                       kill_tree, log)
 
 CHROME = os.environ.get("WV2_CHROME") or r"C:\Users\ADMIN\gc159\Chrome\Application\chrome.exe"
-PROF_ROOT = r"C:\Users\ADMIN\vmc"
-CDP_PORT = 9225
-RELAY_PORT = 8913
-JSONL = r"Z:\logs\wv2_cdp_159.jsonl"
-SHOTS = r"Z:\logs\wv2cdp159"
+PROF_ROOT = os.environ.get("WV2_PROF_ROOT", r"C:\Users\ADMIN\vmc")
+CDP_PORT = int(os.environ.get("WV2_CDP_PORT", "9225"))
+RELAY_PORT = int(os.environ.get("WV2_RELAY_PORT", "8913"))
+JSONL = os.environ.get("WV2_JSONL", r"Z:\logs\wv2_cdp_159.jsonl")
+SHOTS = os.environ.get("WV2_SHOTS", r"Z:\logs\wv2cdp159")
 LAUNCH = "https://www.roblox.com/"
 WIN_W, WIN_H = 1280, 900
+TAGP = os.environ.get("WV2_TAGP", "")
 
 
 SUBMIT_EXPRS = (
@@ -63,7 +64,7 @@ def resubmit(ci, tag):
 
 
 def attempt(idx, pi, proxies):
-    tag = "cdp%d" % idx
+    tag = TAGP + "cdp%d" % idx
     prx = proxies[pi]
     ident = make_identity()
     profile = os.path.join(PROF_ROOT, tag)
@@ -174,11 +175,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--attempts", type=int, default=1)
     ap.add_argument("--first-proxy", type=int, default=0)
+    ap.add_argument("--mod", type=int, default=0)
+    ap.add_argument("--rem", type=int, default=0)
     a = ap.parse_args()
     proxies = A.load_proxies()
-    log("main", "CDP-159 loop: attempts=%d proxies=%d chrome=%s" % (a.attempts, len(proxies), CHROME))
+    log("main", "CDP-159 loop: attempts=%d proxies=%d chrome=%s tagp=%s mod=%s/%s" % (a.attempts, len(proxies), CHROME, TAGP, a.mod, a.rem))
+    sel = [i for i in range(len(proxies)) if i % a.mod == a.rem] if a.mod else None
+    if sel is not None:
+        log("main", "worker proxies: %s" % ",".join(str(i + 1) for i in sel))
     for k in range(a.attempts):
-        attempt(k, (a.first_proxy + k) % len(proxies), proxies)
+        pi = sel[k % len(sel)] if sel else (a.first_proxy + k) % len(proxies)
+        attempt(k, pi, proxies)
     log("main", "ALL DONE")
 
 

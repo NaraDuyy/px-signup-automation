@@ -147,3 +147,54 @@ relay farm started against the relay list itself after a host crash, and a scale
 before the Create one link rendered.)
 
 Host crashed again at 21:44:41 (Event 41) mid fast attempt; VM and relay farm restarted at 21:48.
+
+## Plan #11550 (VaultProxies dc_unlim), gateway region and 3-window workers (2026-12-22 23:30 – 2026-12-23 00:30)
+
+`vaultproxies_key.txt` (untracked) was replaced with the key for **Plan #11550** — VaultProxies
+`dc_unlim`, account `<account>`, active 2026-12-22 15:53 → 2026-12-23 15:53 UTC.
+
+`GET https://vaultproxies.net/api/customer/services` (`X-API-Key: <key>`, `User-Agent: Mozilla/5.0`)
+returns one service record: `gateway_host`, `gateway_port`, `username`, `password`. There is **no
+host:port list**; a line is built as `<gateway>:<port>:<user>[-session-<id>]:<password>`.
+Without `-session-` the exit rotates on every request; with `-session-<10 alnum>` the exit is pinned.
+
+### The gateway chooses the country — and the page variant
+* `eu-dc.vaultproxies.com:10808` (the service record's own gateway) exits in the **UK** (Slough).
+  For UK exits roblox.com serves the **legacy landing** (`Log In | SIGN UP AND START HAVING FUN!`
+  with the classic form embedded in `/`); clicking `Log In` opens a modal on `/`, `Create one`
+  stays on `/`, `layout=classic`, and every submit → `captcha` (PX).
+* The same username/password on `na-dc.vaultproxies.com:10808` exits in the **US** (Dallas) →
+  normal `/login` → `Create one` → `/CreateAccount` (classic/wizard) flow. `us-dc…` does not resolve.
+* 10 pinned sessions: `na-dc.vaultproxies.com:10808:<account>-session-<id>:<password>` ×10 →
+  `proxies_wv2_real.txt` (relay farm reads it), guest `proxies_wv2.txt` stays `10.0.2.2:8899..8908`.
+* `wv2_os_cft.py`: `SIGNIN_JS` also accepts `Log In`; the entry-fail log prints a short page-text
+  dump (`no Sign In button :: {"u":…,"n":…,"l":…}`) to tell the variants apart.
+* First 5 attempts on the new lease (US exits): `KenMori_5398` (12267022723), `HinaSakura_8715`
+  (12267021439), 2 captcha, 1 entry_fail — it mints, but mixed so far.
+
+### 3 concurrent windows in wv2-1
+`wv2_cdp_159.py` constants are env-overridable: `WV2_CDP_PORT`, `WV2_RELAY_PORT`, `WV2_TAGP`,
+`WV2_JSONL`, `WV2_SHOTS`, `WV2_PROF_ROOT`; new args `--mod N --rem R` (worker takes proxy index
+`i % N == R`).  `wv2_os_cft.py` waits are env-driven for 3 SwiftShader Chromes under contention:
+`WV2_RENDER_WAIT=35`, `WV2_SIGNIN_WAIT=25`, `WV2_CREATEONE_WAIT=15`.
+
+| worker | CDP | relay | tag | proxies (mod 3) |
+|---|---|---|---|---|
+| w1 | 9225 | 8913 | w1- | 1,4,7,10 |
+| w2 | 9226 | 8914 | w2- | 2,5,8 |
+| w3 | 9227 | 8915 | w3- | 3,6,9 |
+
+`host_organic/gen_workers.py` generates `wNN.bat` + `run_multi.bat` for any N/ports/base
+(VM guest: `--base Z: --prof C:\Users\ADMIN\vmc --stagger 25`; bare host: `--base C:\wv2 …`).
+`run_multi.bat` starts the workers with `start /b cmd /c`, staggers them, then holds the task
+open in a `:wait` loop while `python.exe` exists.  Task `wvmulti` → `Z:\pw\run_multi.bat`.
+
+**Gotcha:** after `zkill.bat`, wait ≥25 s before `schtasks /run /tn wvmulti`. The previous
+instance's `:wait` loop (20 s ping) is still alive and Task Scheduler silently ignores the new
+run (Last Result 0, no new logs).
+
+### Throughput
+3 windows: 150–208 s per attempt (single window: 67–104 s), net ~1.2 accounts/min vs ~0.75.
+First 3-window round: `YukiTsuki_5475` 12266699725 · `TsukiRin_8912` 12266700480 ·
+`YuiNiji_6626` 12266706320 (3/3), one `entry_fail` on w1 #2.
+The same sleep scaling applies to the wizard picker (`time._sleep_real` settle per ArrowDown).
