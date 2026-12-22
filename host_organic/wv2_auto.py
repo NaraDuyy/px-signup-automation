@@ -482,6 +482,8 @@ def wiz_pick(ci, label, want, tag=""):
     n = 0
     while hl != want and n < 130:
         _arrow(ci, "ArrowDown")
+        if os.environ.get("WV2_FAST") == "1":
+            getattr(time, "_sleep_real", time.sleep)(0.04)
         hl = (ci.cdp.ev(HL_JS) or "").strip()
         n += 1
     if hl != want:

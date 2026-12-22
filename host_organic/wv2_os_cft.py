@@ -218,9 +218,25 @@ CREATEONE_JS = ("(()=>{const es=[...document.querySelectorAll('a,button')];"
                 "&&x.offsetWidth>0)||null;})()")
 
 
+def _click_retry(ci, js, max_wait=10.0):
+    rs = getattr(time, "_sleep_real", time.sleep)
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        try:
+            if A._click_expr(ci, js):
+                return True
+        except Exception:
+            pass
+        rs(0.3)
+    return False
+
+
 def organic_entry(ci, tag):
     """Home page -> long dwell -> Sign In -> Create one -> /createaccount form."""
-    total = random.uniform(45, 70)
+    if os.environ.get("WV2_FAST") == "1":
+        total = random.uniform(3, 6)
+    else:
+        total = random.uniform(45, 70)
     t0 = time.time()
     while time.time() - t0 < total:
         ci.move_to(random.uniform(60, 1200), random.uniform(60, 800))
@@ -231,7 +247,7 @@ def organic_entry(ci, tag):
         elif r > 0.96:
             time.sleep(random.uniform(1.5, 3.0))
     log(tag, "home dwell %.0fs" % (time.time() - t0))
-    if not A._click_expr(ci, SIGNIN_JS):
+    if not _click_retry(ci, SIGNIN_JS, 12.0):
         log(tag, "no Sign In button")
         return False
     t0 = time.time()
@@ -248,7 +264,7 @@ def organic_entry(ci, tag):
     if not ok:
         return False
     time.sleep(random.uniform(1.0, 2.5))
-    if not A._click_expr(ci, CREATEONE_JS):
+    if not _click_retry(ci, CREATEONE_JS, 10.0):
         log(tag, "no Create one link")
         return False
     t0 = time.time()

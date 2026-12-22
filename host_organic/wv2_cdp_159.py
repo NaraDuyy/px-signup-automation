@@ -15,6 +15,13 @@ import subprocess
 import sys
 import time
 
+if os.environ.get("WV2_FAST") == "1":
+    _tsleep = time.sleep
+    _k = float(os.environ.get("WV2_FAST_K", "0.1"))
+    time.sleep = lambda s: _tsleep(max(0.01, s * _k))
+    time._sleep_real = _tsleep
+    print("[fast] sleep scaled x%.2f" % _k, flush=True)
+
 HERE = r"Z:\pw"
 if HERE not in sys.path:
     sys.path.insert(0, HERE)

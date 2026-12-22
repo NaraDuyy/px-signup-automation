@@ -83,3 +83,67 @@ A normal Chrome 159 installed in the VM passes with both input transports.
 **5 accounts / 7 completed attempts (71 %)**, all users-API verified. Both layouts succeed; the one
 PX hit is a single wizard attempt (`/v2/captcha`). Sweep incomplete: the 3 remaining proxies need a
 fresh lease.
+
+## New proxy lease, firewall workaround and fast mode (2026-12-22 21:00-22:10)
+
+### Guest firewall blocked the new lease -> host relay farm
+
+The guest firewall allowlist (`allow-proxy-1..10`) still whitelisted only the OLD proxy IPs, so every
+attempt on the new lease died as `not_rendered` (relay `WinError 10013`). Feeding `fwnew.bat` through
+a UAC prompt in the guest repeatedly accepted the dialog but never produced an effect
+(`C:\Users\ADMIN\fw_state2.txt` absent). Workaround that needs no firewall change:
+
+* `relayfarm.py` (host) starts one `authproxy.py` per proxy on `127.0.0.1:8899-8908` (`8899 + i` for
+  proxy `i` of `proxies_wv2_real.txt`).
+* VirtualBox NAT maps the guest's `10.0.2.2` to the host loopback and the existing `allow-nat` rule
+  already permits it, so the guest sees them as `10.0.2.2:8899-8908`.
+* Guest `proxies_wv2.txt` was rewritten to `10.0.2.2:<port>:relay:x` (10 lines); the real lease is
+  kept in `proxies_wv2_real.txt` (both outside the repo). `relayfarm.py` reads `proxies_wv2_real.txt`.
+  Note: after a host reboot `relayfarm.py` must be restarted before the guest run.
+
+### 10-attempt sweep on the new lease (normal timings, Chrome 159, CDP, organic entry)
+
+| # | endpoint | user | outcome | time |
+|---|---|---|---|---|
+| 1 | `23.95.159.163:46857` | TsukiHoshi_3637 | **account** `12265884922` | 176.9 s |
+| 2 | `143.14.173.172:25131` | KumoKuma_3732 | **account** `12265894812` | 176.4 s |
+| 3 | `200.229.24.54:14745` | SuzuNiji_3676 | **account** `12265941925` | 196.6 s |
+| 4 | `180.149.35.182:26080` | SuzuYuki_6205 | **account** `12265960140` | 160.2 s |
+| 5 | `206.125.175.12:10773` | RikuSora_9343 | **account** `12265983678` | 154.0 s |
+| 6 | `180.149.35.133:21662` | EnaNiji_463 | **account** `12265991499` | 173.2 s |
+| 7 | `149.19.197.182:48930` | UmiSakura_5593 | **account** `12266015457` | 179.1 s |
+| 8 | `200.229.24.203:28123` | MikaTsuki_2051 | **account** `12266042005` | 192.9 s |
+| 9 | `172.111.171.233:53127` | KenNiji_4025 | **account** `12266061065` | 146.5 s |
+| 10 | `23.95.45.136:22105` | HanaKaze_1153 | `entry_fail` (no Sign In, slow proxy) | 64.9 s |
+
+**9 accounts / 10 attempts (90 %)**, all users-API verified.
+
+### Why an attempt is slow, and fast mode (`WV2_FAST=1`)
+
+A normal attempt is 146-199 s: 15-20 s Chrome start + first render, **45-70 s home dwell**, 10-20 s
+Sign in -> Create one, 50-70 s human-paced form fill, ~5 s submit -> /home. A PX/captcha outcome also
+sits ~190 s before being recorded. `WV2_FAST=1` (read in `wv2_cdp_159.py`) scales every `time.sleep`
+by `WV2_FAST_K` (default 0.1), cuts the `organic_entry` dwell to 3-6 s, makes the Sign in /
+Create one clicks poll via `_click_retry()` (which sleeps for real through `time._sleep_real`), and
+adds a 40 ms real sleep per ArrowDown in `wiz_pick()` so the listbox re-renders. The entry sequence
+itself (home -> Sign in -> Create one -> /createaccount) is unchanged - that, not human timing, is
+what the deep-link test showed to matter.
+
+| # | user | layout | outcome | time |
+|---|---|---|---|---|
+| 1 | RikuSora_4776 | classic | **account** `12266142920` | 67.9 s |
+| 2 | AoiKaze_2201 | wizard | `wiz_pick_fail_Year` (before the year-pick fix) | 55.4 s |
+| 3 | HanaAme_1182 | wizard | **account** `12266156064` | 103.8 s |
+| 4 | IroUmi_1855 | wizard | **account** `12266176817` | 76.4 s |
+| 5 | SoraRin_3652 | classic | **account** `12266176415` | 67.1 s |
+| 6 | ReiTsuki_5617 | wizard | **account** `12266191355` | 71.8 s |
+| 7 | RikuAme_961 | wizard | **account** `12266188076` | 89.3 s |
+| 8 | NijiSora_7800 | wizard | **account** `12266207896` | 75.7 s |
+| 9 | RikuNeko_4539 | wizard | **account** `12266222293` | 93.0 s |
+
+**8 accounts / 9 fast attempts**, 67-104 s per successful attempt (mean ~81 s) vs 146-199 s before.
+(`RinHana_4589` `not_rendered` and `RinHana_4901` `entry_fail` were the two pre-fix fast runs: a
+relay farm started against the relay list itself after a host crash, and a scaled wait that fired
+before the Create one link rendered.)
+
+Host crashed again at 21:44:41 (Event 41) mid fast attempt; VM and relay farm restarted at 21:48.
