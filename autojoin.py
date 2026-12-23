@@ -397,6 +397,58 @@ def api_auth(cookie):
         return -1, None, None, type(e).__name__
 
 
+def _shq(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def dev_http(url, cookie=None, body=None, token=None, max_time=30):
+    """One HTTP request from INSIDE the emulator: adb shell curl rides tun0, i.e. the same
+    VPN exit IP the Roblox app will use (api_auth() on the worker host used the host uplink).
+    Returns (status, body_text, x_csrf_token or None)."""
+    cmd = "curl -s -S --max-time %d -i -X %s" % (max_time, "POST" if body is not None else "GET")
+    if cookie:
+        cmd += " -H " + _shq("Cookie: .ROBLOSECURITY=" + cookie)
+    cmd += " -H 'User-Agent: Roblox/WinInet' -H 'Accept: application/json'"
+    if body is not None:
+        cmd += " -H 'Content-Type: application/json'"
+    if token:
+        cmd += " -H " + _shq("X-CSRF-TOKEN: " + token)
+    if body is not None:
+        cmd += " -d " + _shq(body)
+    cmd += " " + _shq(url)
+    out = adb("shell", cmd, timeout=max_time + 40)
+    if not out:
+        return -1, "", None
+    txt = out.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.search(r"^HTTP/\S+\s+(\d{3})", txt, re.M)
+    status = int(m.group(1)) if m else -1
+    i = txt.find("\n\n")
+    head = txt[:i] if i >= 0 else txt
+    b = txt[i + 2:] if i >= 0 else ""
+    csrf = None
+    for ln in head.split("\n"):
+        if ln.lower().startswith("x-csrf-token:"):
+            csrf = ln.split(":", 1)[1].strip()
+    return status, b, csrf
+
+
+def dev_api_auth(cookie):
+    """api_auth() through the device tunnel (same exit IP the app will use)."""
+    s, t, _ = dev_http("https://users.roblox.com/v1/users/authenticated", cookie)
+    if s == 200:
+        try:
+            o = json.loads(t)
+            return 200, o.get("name"), o.get("id"), ""
+        except Exception:
+            return -1, None, None, "parse"
+    msg = ""
+    try:
+        msg = json.loads(t)["errors"][0]["message"]
+    except Exception:
+        msg = (t or "")[:100]
+    return s, None, None, msg
+
+
 # ---------- device ----------
 def build_db(cookie):
     shutil.copyfile(TEMPLATE_DB, WORK_DB)
@@ -441,35 +493,20 @@ CHAL_RE = re.compile(r"challeng|status:40[0-9]|Join Error", re.I)
 
 
 def accept_agreements(cookie):
-    """Accept the updated agreements via API (same effect as tapping I Agree)."""
+    """Accept the updated agreements via API (same effect as tapping I Agree) — via the device tunnel."""
     base = "https://apis.roblox.com/user-agreements/v1/"
-    hdr = {"Cookie": ".ROBLOSECURITY=" + cookie, "User-Agent": "Roblox/WinInet", "Accept": "application/json"}
-
-    def call(url, data=None, token=None):
-        h = dict(hdr)
-        if data is not None:
-            h["Content-Type"] = "application/json"
-        if token:
-            h["X-CSRF-TOKEN"] = token
-        req = urllib.request.Request(url, data=data, headers=h)
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.status, r.read().decode("utf-8", "replace"), r.headers.get("x-csrf-token")
-        except urllib.error.HTTPError as e:
-            return e.code, e.read().decode("utf-8", "replace"), e.headers.get("x-csrf-token")
-
     try:
-        s, t, _ = call(base + "agreements-resolution/app")
+        s, t, _ = dev_http(base + "agreements-resolution/app", cookie)
         if s != 200:
             return "get%d" % s
         ids = [a["id"] for a in json.loads(t)]
         if not ids:
             return "none"
-        body = json.dumps({"acceptances": [{"agreementId": i} for i in ids]}).encode()
-        s, t, tk = call(base + "acceptances", body)
+        body = json.dumps({"acceptances": [{"agreementId": i} for i in ids]})
+        s, t, tk = dev_http(base + "acceptances", cookie, body)
         if s == 403 and tk:
-            s, t, _ = call(base + "acceptances", body, token=tk)
-        s2, t2, _ = call(base + "agreements-resolution/app")
+            s, t, _ = dev_http(base + "acceptances", cookie, body, token=tk)
+        s2, t2, _ = dev_http(base + "agreements-resolution/app", cookie)
         left = len(json.loads(t2)) if s2 == 200 else -1
         return "post%d left%d" % (s, left)
     except Exception as e:
@@ -480,7 +517,7 @@ def process(name, raw):
     rec = {"ts": time.strftime("%H:%M:%S"), "name": name}
     i = raw.find("_|WARNING")
     cookie = raw[i:] if i >= 0 else raw.strip()
-    st, nm, uid, msg = api_auth(cookie)
+    st, nm, uid, msg = dev_api_auth(cookie)
     rec["auth"] = "%s %s" % (st, nm or msg)
     if st != 200:
         rec["final"] = "auth_fail"
