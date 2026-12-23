@@ -2,7 +2,9 @@
 
 Scheduled task wv2ensure (principal wv2auto, logon trigger + every 3 minutes)
 runs this script.
-  - any worker python (wv2_cdp_159.py) alive -> exit.
+  - any worker python (wv2_cdp_159.py) alive AND relays listening -> exit.
+  - workers alive but their local auth relays (127.0.0.1:8913+) dead
+    -> stuck state (seen 06:10 PST 2026-12-23): hard reset via wv2clean.py.
   - none alive (batch hit its 100-attempt cap, the 13:00 disk_clean python
     kill, a crash, a fresh boot ...) -> clean leftovers, rotate the session
     pool (gen_pool.py --refresh), start task wv9multi again.
@@ -17,6 +19,7 @@ import time
 PY = r"C:\Program Files\Python313\python.exe"
 PW = r"C:\wv2\pw"
 LOG = r"C:\wv2\logs\wv2ensure.log"
+STRIKE = r"C:\wv2\logs\wv2ensure_strike.txt"
 
 
 def log(msg):
@@ -45,6 +48,34 @@ def workers():
         return -1
 
 
+def strike_arm():
+    """two consecutive suspect ticks (3 min apart) are needed before a reset"""
+    now = time.time()
+    try:
+        with open(STRIKE) as f:
+            ts = float((f.read() or "0").strip() or 0)
+        if now - ts < 600:
+            open(STRIKE, "w").write("")
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        open(STRIKE, "w").write(str(now))
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def relays():
+    """count local auth relays listening on 127.0.0.1:89xx"""
+    out = sh(["netstat", "-ano"], 120)
+    n = 0
+    for line in out.splitlines():
+        if "LISTENING" in line and "127.0.0.1:89" in line:
+            n += 1
+    return n
+
+
 def main():
     n = workers()
     if n < 0:
@@ -52,7 +83,22 @@ def main():
         print("probe failed")
         return 0
     if n > 0:
-        print("workers=%d alive" % n)
+        r = relays()
+        if n < 10 or r * 4 >= n:
+            try:
+                open(STRIKE, "w").write("")
+            except Exception:  # noqa: BLE001
+                pass
+            print("workers=%d relays=%d alive" % (n, r))
+            return 0
+        if not strike_arm():
+            log("workers=%d relays=%d suspect (strike 1) -> recheck next tick" % (n, r))
+            print("suspect")
+            return 0
+        log("workers=%d relays=%d stuck confirmed -> hard reset" % (n, r))
+        out = sh([PY, os.path.join(PW, "wv2clean.py")], 900)
+        log("clean: " + out[-200:].replace("\n", " | "))
+        print(out)
         return 0
     log("no workers -> refresh pool + start")
     print(sh([PY, os.path.join(PW, "w9ctl.py"), "stop"]))        # leftover chrome
