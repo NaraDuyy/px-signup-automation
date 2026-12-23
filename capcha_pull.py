@@ -10,7 +10,7 @@ Every POLL seconds:
   5. pull back hoang10 autojoin_state.json -> reconcile local state
 READ-ONLY against the dashboard API (GETs + the batch read POST); never writes back, never touches bonevn.
 """
-import json, os, subprocess, sys, time, urllib.request, urllib.error
+import json, os, subprocess, sys, time, urllib.request, urllib.error, urllib.parse
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +58,23 @@ def get(path):
 
 def post(path, payload):
     return _req(BASE + path, payload)
+
+
+# ---- captcha-queue fallback: accounts posted by farm sessions carry their login in the
+# queue request (POST /api/captcha-queue/<account_id>/login -> cookie), not in credentials/list.
+DASH = "http://192.168.100.106:5000"
+
+
+def queue_pending():
+    try:
+        return _req(DASH + "/api/captcha-queue").get("pending") or []
+    except Exception as e:
+        log("queue list err %r" % e)
+        return []
+
+
+def queue_login(account_id):
+    return _req(DASH + "/api/captcha-queue/" + urllib.parse.quote(str(account_id)) + "/login", {})
 
 
 def _scp_base():
@@ -198,6 +215,31 @@ def tick(st):
         for nm in (o.get("missing") or []):
             accts.setdefault(nm, {})["note"] = "missing in credentials/batch"
 
+    # ---- captcha-queue fallback (queue accounts have no credentials/list row)
+    qn = 0
+    qp = queue_pending()
+    qneed = [x for x in qp
+             if x.get("username") and x["username"] not in accts and x["username"] not in have][:30]
+    for x in qneed:
+        nm = x["username"]
+        aid = x.get("account_id") or x.get("zf_id") or x.get("ws_id")
+        try:
+            o = queue_login(aid)
+        except Exception as e:
+            log("queue login %s err %r" % (nm, e))
+            continue
+        ck = o.get("cookie") or ""
+        if o.get("ok") and "_|WARNING" in ck and "\n" not in ck and "\t" not in ck:
+            e = accts.setdefault(nm, {})
+            e["source"] = x.get("source") or "queue"
+            e["status_detail"] = (x.get("lock_reason") or "")[:80]
+            e["queued"] = time.strftime("%H:%M:%S")
+            e["origin"] = "queue"
+            new_lines.append(nm + ":" + ck)
+            qn += 1
+        else:
+            accts.setdefault(nm, {})["note"] = "queue login unusable"
+
     if new_lines:
         with open(OUTBOX, "a", encoding="utf-8") as f:
             for ln in new_lines:
@@ -214,7 +256,7 @@ def tick(st):
     save_state(st)
 
     c = Counter((e.get("final") or ("queued" if e.get("queued") else e.get("note", "?"))) for e in accts.values())
-    log("locked=%d cand=%d need=%d new=%d outbox=%d | %s" % (len(locked), len(cand), len(need), len(new_lines),
+    log("locked=%d cand=%d need=%d q=%d new=%d outbox=%d | %s" % (len(locked), len(cand), len(need), qn, len(new_lines),
                                                               total, dict(c)))
 
 
