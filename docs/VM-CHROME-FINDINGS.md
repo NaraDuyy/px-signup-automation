@@ -247,3 +247,35 @@ each on its own sticky proxy line (`--mod 20 --rem i` → 20 distinct exit IPs, 
   walks its 5 000-line slice round-robin → **new session per attempt** (w01: pi 0→20→40…).
   First 48 records after the switch: **34 home / 14 captcha / 0 unknown_error** (was 6.5 % home).
 * The pool file (and any `*.txt` proxy list) is git-ignored; only the generator is committed.
+
+## Auto-recovery loop: wv2auto autologon + wv2ensure task + SYSTEM harvest (2026-12-23)
+
+Goal (user): the rig must come back by itself after a Hoang9 **or** host restart, refresh the
+session pool without a human, and run indefinitely (no manual bump). The 14:20 recovery was
+manual again, so this replaces the manual step with three moving parts.
+
+* **Hoang9 autologon.** Local admin user `wv2auto` (password in `C:\wv2\pw\wv2auto_pw.txt`,
+  host copy `C:\VMs\WV2\deploy9\pw\wv2auto_pw.txt`, never committed) + `HKLM\...\Winlogon`:
+  `AutoAdminLogon=1`, `DefaultUserName=wv2auto`, `DefaultDomainName=DESKTOP-T8I27QK`,
+  `DefaultPassword=<pw>`. `icacls C:\wv2 /grant wv2auto:(OI)(CI)F /T` (Chrome profiles are
+  ADMIN-owned). A fresh boot now logs straight into a desktop session instead of sitting at
+  the logon screen (until now nothing auto-started after a reboot).
+* **Task `wv2ensure`** (Hoang9; principal `wv2auto`, Interactive, Highest; triggers: AtLogOn of
+  wv2auto *with* 3-minute repetition + a one-time trigger with 3-minute repetition; action
+  `C:\Program Files\Python313\python.exe -u C:\wv2\pw\wv2ensure.py`). The script:
+  any `python.exe` with `wv2_cdp_159` in its CommandLine → exit; **none** alive
+  (batch hit its 100-attempt cap, the 13:00 `disk_clean.ps1` python kill, crash, fresh boot) →
+  `w9ctl.py stop` (leftover chrome) → `w9ctl.py killrun` → `gen_pool.py --refresh --n 100000`
+  (seed++ = 100k new session ids) → `schtasks /end` + `/run wv9multi`.
+  ⇒ end of batch → auto refresh → new batch within ≤ 3 min, forever.
+* **Task `wv9multi`** principal changed ADMIN → wv2auto (Interactive), triggers unchanged.
+* **Host `wv2harvest`** re-registered as `SYSTEM` (ServiceAccount), triggers AtStartup +
+  10-minute repetition **with no end duration** (the old one expired after 1 day), action
+  `wv2harvest_run.bat`: sets `WV2_SSH_KEY` then `python -u harvest_wv2.py >> wv2harvest.log`.
+  ssh as SYSTEM refuses the ADMIN-owned key ("permissions too open"); the bat points at
+  `C:\Windows\System32\config\systemprofile\.ssh\handoff_agent_ed25519` (owner SYSTEM,
+  ACL SYSTEM+Administrators). `harvest_wv2.py` now reads `WV2_SSH_KEY` (env) or the ADMIN key.
+* Side effect: the ADMIN-logon tasks (camfixd, obsrun, WinCacheSvc/facekeep) no longer
+  auto-start after a reboot (nobody logs in as ADMIN then; it was the same before — no
+  autologon existed).
+* Reboot test: `shutdown /r /t 2 /f` on Hoang9 at 14:53:40 local.

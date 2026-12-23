@@ -14,6 +14,7 @@ Pipeline per new account (outcome == "home" with a captured .ROBLOSECURITY cooki
 State: wv2_harvest_state.json (username -> {ts, stage, id}) - never re-processes a name.
 Usage: python harvest_wv2.py [--dry] [--limit N] [--no-fetch] [--retry-failed]
 """
+import calendar
 import glob
 import io
 import json
@@ -29,7 +30,10 @@ ELDORADO = r"C:\Users\ADMIN\Desktop\Eldorado Uploader\eldorado"
 STATE = os.path.join(REPO, "wv2_harvest_state.json")
 LOCAL_GLOBS = [r"C:\VMs\WV2\stage\logs\wv2_multi_w*.jsonl"]
 GL_PROXY_FILE = r"C:\VMs\WV2\stage\pw\wv2_gl_proxies.txt"
-SSH_KEY = r"C:\Users\ADMIN\.ssh\handoff_agent_ed25519"
+# SYSTEM (task wv2harvest runs as SYSTEM) cannot use the ADMIN-owned key: ssh
+# rejects it as "too open".  The task's .bat sets WV2_SSH_KEY to a copy that
+# lives in the system profile with SYSTEM as owner.
+SSH_KEY = os.environ.get("WV2_SSH_KEY") or r"C:\Users\ADMIN\.ssh\handoff_agent_ed25519"
 HOANG9 = "ADMIN@100.78.45.10"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
@@ -45,7 +49,12 @@ def load_state():
 
 
 def save_state(st):
-    io.open(STATE, "w", encoding="utf-8").write(json.dumps(st, ensure_ascii=False, indent=0))
+    # 2026-12-23: written to a second file first, then swapped. A power cut in the middle of a plain write left an unreadable file.
+    with io.open(STATE + ".tmp", "w", encoding="utf-8") as f:
+        f.write(json.dumps(st, ensure_ascii=False, indent=0))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(STATE + ".tmp", STATE)
 
 
 def fetch_hoang9():
@@ -99,6 +108,24 @@ def verify(username):
             return None
         except Exception:
             time.sleep(5)
+    return BUSY
+
+
+BUSY = "busy"            # the users API did not answer: the name stays for the next run (before 2026-12-23 it was written off as "notfound")
+
+
+def verify_many(names):
+    """users API for up to 100 names in ONE request -> {name in lower case: id}, or None when it did not answer.
+    2026-12-23: one request per name ran into "too many requests" and the collector fell to 1-2 accounts a minute."""
+    body = json.dumps({"usernames": names, "excludeBannedUsers": False}).encode()
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request("https://users.roblox.com/v1/usernames/users", data=body,
+                                         headers={"Content-Type": "application/json", "User-Agent": UA})
+            j = json.loads(urllib.request.urlopen(req, timeout=30).read())
+            return {(d.get("requestedUsername") or "").lower(): d.get("id") for d in j.get("data", [])}
+        except Exception:
+            time.sleep(15 + attempt * 10)
     return None
 
 
@@ -116,6 +143,16 @@ def known_users(path):
     return s
 
 
+def age_min(r):
+    """Minutes since the signup. Both rigs run on US Pacific time (UTC-8 in winter); None = no time or a clock from before the switch."""
+    try:
+        t = calendar.timegm(time.strptime(str(r.get("ts"))[:19], "%Y-%m-%d %H:%M:%S")) + 8 * 3600
+    except ValueError:
+        return None
+    m = (time.time() - t) / 60
+    return m if m >= -2 else None
+
+
 def main():
     dry = "--dry" in sys.argv
     fetch = "--no-fetch" not in sys.argv
@@ -123,6 +160,7 @@ def main():
     limit = 100
     if "--limit" in sys.argv:
         limit = int(sys.argv[sys.argv.index("--limit") + 1])
+    max_age = float(sys.argv[sys.argv.index("--max-age") + 1]) if "--max-age" in sys.argv else 75.0
 
     st = load_state()
     recs = load_records(fetch)
@@ -139,7 +177,15 @@ def main():
             if not (retry_failed and s.get("stage") == "failed"):
                 continue
         todo.append(r)
-    print("records=%d home=%d new=%d" % (len(recs), len(done), len(todo)))
+    # 2026-12-23 13:37 (Eldorado Main session): after a power cut the state file was empty, and "already_globalized" / "no_cookie" were
+    # never final, so every run spent its 100 places on the same old names and no new signup reached accounts.db from 12:46 on.
+    # Now: names that are already through are dropped without a request, the newest signups go first, and a signup older than
+    # max_age_min is left out (a first join later than about 75 min after the signup ends in a face lock).
+    through = known_users(os.path.join(REPO, "bypass_result.txt"))
+    n_new = len(todo)
+    todo = [r for r in todo if r["username"].strip().lower() not in through and (r.get("cookie") or "")]
+    todo = sorted((r for r in todo if age_min(r) is not None and age_min(r) <= max_age), key=age_min)
+    print("records=%d home=%d new=%d usable=%d" % (len(recs), len(done), n_new, len(todo)))
     if not todo:
         return
 
@@ -155,8 +201,11 @@ def main():
     proxies = gl_proxies()
     print("proxies=%d" % len(proxies))
 
+    todo = todo[:min(limit, 100)]
+    ids = verify_many([r["username"].strip() for r in todo])
+    print("names answered by the users API: %s of %d" % ("none, one by one" if ids is None else len(ids), len(todo)))
     n_ok = 0
-    for i, r in enumerate(todo[:limit]):
+    for i, r in enumerate(todo):
         u = r["username"].strip()
         p = r.get("password") or ""
         ck = r.get("cookie") or ""
@@ -168,8 +217,15 @@ def main():
             print("  SKIP %-18s no cookie in record" % u)
             continue
 
-        uid = verify(u)
-        time.sleep(1.2)
+        if ids is not None:
+            uid = ids.get(u.lower())
+            if not uid and (age_min(r) or 0) < 15:       # made only minutes ago: maybe not known there yet, next run asks again
+                continue
+        else:
+            uid = verify(u)
+            time.sleep(1.2)
+        if uid == BUSY:
+            continue
         if not uid:
             entry["stage"] = "notfound"
             st[u] = entry
