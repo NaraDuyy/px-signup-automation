@@ -62,7 +62,7 @@ def fetch_hoang9():
     cmd = ["ssh", "-i", SSH_KEY, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no",
            "-o", "ConnectTimeout=15", HOANG9, r"cmd /c type C:\wv2\logs\wv2_multi_w*.jsonl"]
     try:
-        r = subprocess.run(cmd, capture_output=True, timeout=90)
+        r = subprocess.run(cmd, capture_output=True, timeout=420)
         return r.stdout.decode("utf-8", "replace").splitlines()
     except Exception as e:
         print("hoang9 fetch failed:", e)
